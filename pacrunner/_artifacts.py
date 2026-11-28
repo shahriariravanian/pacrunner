@@ -161,10 +161,17 @@ class Artifact:
     # ---- the stock library
 
     @property
+    def stock_umami(self):
+        """the folder of the stock UMAMI bundle: API/umami, or API/umami.stock where replace_lib put PacRunner's
+        library in its place"""
+        stock = self.path / "API" / "umami.stock"
+        return stock if stock.is_dir() else self.path / "API" / "umami"
+
+    @property
     def stock_library_path(self):
         """the stock UMAMI library of the provider (the bundle's Makefile puts it in the sibling
-        .pyamplicol-api-build/<artifact>/umami)"""
-        build = self.path.parent / ".pyamplicol-api-build" / self.path.name / "umami"
+        .pyamplicol-api-build/<artifact>/umami; umami.stock when replace_lib replaced API/umami)"""
+        build = self.path.parent / ".pyamplicol-api-build" / self.path.name / self.stock_umami.name
         name = "libumami.so" if len(self.providers) == 1 else f"libumami_{self.provider}.so"
         for suffix in (".so", ".dylib"):
             candidate = build / (Path(name).stem + suffix)
@@ -180,8 +187,8 @@ class Artifact:
         producer = self.pyamplicol()
         env = producer.env()
         env["RUSTICOL_CONFIG"] = producer.rusticol_config
-        r = subprocess.run(["make", "-s", "-C", os.fspath(self.path / "API" / "umami")], env=env, capture_output=True,
-                           text=True)
+        r = subprocess.run(["make", "-s", "-C", os.fspath(self.stock_umami), f"BUILD_DIR={lib.parent}"], env=env,
+                           capture_output=True, text=True)
         if r.returncode != 0:
             raise _env.PacRunnerError(f"{self.path}: building the stock UMAMI library failed:\n{(r.stderr or r.stdout)[-3000:]}")
         lib = self.stock_library_path
@@ -221,13 +228,15 @@ class Artifact:
         self.pyamplicol().run(*args)
         return path
 
-    def default_folder(self, device="cpu", precision="f64"):
-        """where compile puts the libraries by default: <parent>/.pacrunner-build/<artifact>/<provider>-<device>[-<precision>]"""
+    def default_folder(self, device="cpu", precision="f64", single=False):
+        """where compile puts the libraries by default: <parent>/.pacrunner-build/<artifact>/<provider>-<device>[-<precision>]
+        (-single: a single library)"""
         device, precision = _env.compile_target(device, precision)
-        name = f"{self.provider}-{device}" + ("" if precision == "f64" else f"-{precision}")
+        name = f"{self.provider}-{device}" + ("" if precision == "f64" else f"-{precision}") + ("-single" if single else "")
         return self.path.parent / ".pacrunner-build" / self.path.name / name
 
-    def compile(self, folder=None, device="cpu", precision="f64", parameters=None, interpreter=False, force=False):
+    def compile(self, folder=None, device="cpu", precision="f64", parameters=None, interpreter=False, force=False,
+                single=False):
         """PacRunner's UMAMI libraries of this provider: the export (export()), then umami_libraries
         (pacrunner.umami) into `folder` (default: default_folder()); returns the Provider. Skipped when
         `folder` holds libraries of the same artifact, provider, parameters, device, precision, pacrunner
@@ -236,15 +245,17 @@ class Artifact:
         "simd-neon", "simd"), "cuda" (an NVIDIA GPU, a
         CPU provider), "metal" (an Apple GPU, a CPU provider, macOS; always mixed f32/df64), "gpu" (this
         system's: metal on macOS, cuda elsewhere), "cuda_provider" or its alias "cuda_full" (MadSpace's GPU
-        runtime); precision "f64", "mixed" (a GPU device) or "split" (a SIMD device)."""
+        runtime); precision "f64", "mixed" (a GPU device) or "split" (a SIMD device). single: one library for the
+        provider (umami_libraries(..., single=True): the stock library's interface; cpu, cpu-jit, SIMD devices)."""
         from .kernels import require_symjit, symjit_fingerprint
         from .umami import umami_libraries
         require_symjit()   # symjit >= 2.29, before the export
         _env.c_sources()   # and the C sources
         device, precision = _env.compile_target(device, precision)
         from ._libraries import Provider
-        folder = Path(folder) if folder is not None else self.default_folder(device, precision)
+        folder = Path(folder) if folder is not None else self.default_folder(device, precision, single)
         stamp = {"artifact_id": self.id, "provider": self.provider, "device": device, "precision": precision,
+                 "single": bool(single),
                  "interpreter": bool(interpreter), "parameters": dict(sorted((parameters or {}).items())),
                  "pacrunner": source_revision(), "symjit": symjit_fingerprint()}   # the kernels' C
         if not force and (folder / "umami_pac.json").is_file() and (folder / STAMP).is_file():
@@ -254,6 +265,6 @@ class Artifact:
         (folder / STAMP).unlink(missing_ok=True)
         export = self.export(folder / "export.json", parameters)
         umami_libraries(export, self.metadata_path, folder, device=device, precision=precision, interpreter=interpreter,
-                        quiet=True)
+                        quiet=True, single=single)
         (folder / STAMP).write_text(json.dumps(stamp, indent=1))
         return Provider(folder)

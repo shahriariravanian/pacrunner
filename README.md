@@ -301,6 +301,50 @@ print(provider_gpu.run().cross_section)    # should print about 94.4 (pb, ± 0.2
 The leading-colour cross section is larger than the full-colour one (about 94.4 against 75.5 pb for
 this process): the colour approximation, not a GPU difference.
 
+## In place of pyAmpliCol's library
+
+PacRunner can also stand in for pyAmpliCol's own UMAMI library, with no change to pyAmpliCol or
+MadGraph7: `generate_events` then runs PacRunner's code as if it were pyAmpliCol's.
+
+```sh
+python -m pacrunner --replace-lib processes/zgg --device simd    # every [amplicol] subprocess of the output
+cd processes/zgg && ./bin/generate_events -f                     # builds and runs PacRunner's library
+python -m pacrunner --restore-lib processes/zgg                  # pyAmpliCol's library back
+```
+
+or from Python, `pacrunner.replace_lib("processes/zgg", device="simd")` and
+`pacrunner.restore_lib("processes/zgg")`. The path is an mg7 output (every `[amplicol]` subprocess of it)
+or a single artifact (`processes/zgg/SubProcesses/A1_uux_zgg/lc`, or one from `pyamplicol generate`).
+
+For each provider of the artifact, `replace_lib` builds a *single library*: every program of the provider in
+one `libumami.so`, with the stock library's interface (every channel and flavour, chosen per event). Then
+it puts that library where the stock one is built:
+
+- the artifact's stock UMAMI bundle (`API/umami`) is kept whole in `API/umami.stock`;
+- `API/umami` keeps its `metadata.json`, and its new `Makefile` copies PacRunner's library (in
+  `API/umami/pacrunner/<provider>`) to wherever MadGraph7's build expects the stock one;
+- the copies of the stock library that MadGraph7 would reuse are deleted, so the next `generate_events`
+  copies PacRunner's library in.
+
+`restore_lib` moves `API/umami.stock` back and deletes PacRunner's copies, so the next run rebuilds the
+stock library.
+
+Notes:
+
+- Devices: `cpu`, `cpu-jit` and the SIMD devices, with `--precision split` (or a `-split` device). The
+  GPU devices run through `Provider.run` (above).
+- The library is built at the model parameters of the output's `Cards/param_card.dat` (`--param-card`
+  for another card; outside an output, the artifact's defaults) and refuses other values. After you
+  change the param card, run `--replace-lib` again.
+- The results are the per-program libraries' bit for bit, and so the stock library's. The one exception
+  is the helicity sum (a call with neither a helicity index nor a drawn helicity), which agrees with the
+  stock library's to about 2e-16. On gg > ggg and pp > jjj (full colour, seed 7), the runs give the
+  same events (flavours, colours and helicities) as the stock runs, with cross sections equal to about
+  1e-12.
+- `umami_libraries(..., single=True)` (`python -m pacrunner.umami ... --single`) and
+  `Artifact.compile(..., single=True)` build a single library on its own; `Provider` runs it like any
+  other build.
+
 ## Benchmarks
 
 The scripts that measure these are in [`bench/`](https://github.com/shahriariravanian/pacrunner/blob/main/bench/README.md): `bench/bench_full.sh` (every CPU, SIMD

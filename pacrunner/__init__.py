@@ -37,6 +37,7 @@ __version__ = "0.5.1"
 # no numpy (nor symjit: only building libraries needs it)
 _LAZY = {"Output": "._mad", "SubProcess": "._mad", "Artifact": "._artifacts", "Provider": "._libraries",
          "Runtime": "._runtime", "RuntimeResult": "._runtime", "RunResult": "._mgrun", "load_libraries": "._libraries",
+         "replace_lib": "._replace", "restore_lib": "._replace",
          "uir": None, "kernels": None, "codegen": None, "umami": None}
 
 
@@ -52,4 +53,5 @@ def __getattr__(name):
 
 __all__ = ["CONFIG", "Config", "PacRunnerError", "configure", "repository", "uir", "kernels", "codegen", "umami",
            "Output", "SubProcess", "Artifact", "Provider", "Runtime", "RuntimeResult", "RunResult", "load_libraries",
+           "replace_lib", "restore_lib",
            "__version__"]
