@@ -199,6 +199,9 @@ identify as CPU providers: MadSpace runs on the CPU and calls them with host mem
 | `simd-avx2` | `simd` (x86-64 without AVX-512) | x86-64 with AVX2 and FMA | One symjit SIMD kernel per program, 4 events per call; the same bits as `cpu`. |
 | `simd-avx512` | `simd` (x86-64 with AVX-512) | AVX-512 F and DQ | As `simd-avx2`, 8 events per call. |
 | `simd-neon` | `simd` (aarch64) | aarch64, Linux or macOS | As `simd-avx2`, 2 events per call. |
+| `simd-avx2-split` | `simd-split` (x86-64 without AVX-512) | as `simd-avx2` | The split kernels: kernel A in f64 (4 events), kernel B in f32 (8 events). Faster than `simd-avx2`, matrix elements to about 1e-6. |
+| `simd-avx512-split` | `simd-split` (x86-64 with AVX-512) | as `simd-avx512` | As `simd-avx2-split`, with 8 and 16 events. |
+| `simd-neon-split` | `simd-split` (aarch64) | as `simd-neon` | As `simd-avx2-split`, with 2 and 4 events. |
 | `cuda` | `gpu` (Linux) | an NVIDIA GPU, `nvcc` | The program on the GPU (the UIR interpreter), called from MadSpace's CPU threads: a hybrid provider. |
 | `cuda_provider` | `cuda_full` | an NVIDIA GPU, `nvcc`, MadSpace's CUDA build | A CUDA provider for MadSpace's GPU runtime: everything on the GPU, momenta in GPU memory. MadGraph7 runs need `run.device = ["cuda"]` and `color_accuracy = "lc"`. |
 | `metal` | `gpu` (macOS) | an Apple GPU, macOS | The program on the GPU through Metal, called from the CPU: a hybrid provider, always in mixed precision. |
@@ -207,7 +210,8 @@ The `precision` option is `f64` (the default) on every device except `metal`, an
 
 - `mixed` on the GPU devices: f32 currents (on `metal` always: f32 and double-f32, since Metal has no f64);
 - `split` on the SIMD devices: each program as two kernels, one in f64 and one in f32 with twice the
-  lanes. A SIMD device's name can carry it: `simd-avx2-split`, `simd-split`.
+  lanes. `device="simd-avx2", precision="split"` is the same build as `device="simd-avx2-split"`
+  (the split devices above).
 
 A SIMD device, or `cpu-jit`, builds only on a machine whose CPU has its instruction set: symjit
 compiles the kernels for the CPU it runs on.
