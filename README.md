@@ -170,7 +170,7 @@ print(rt_cuda(batch, 0).matrix_element)     # should print [2.43239313e-05]
 ```
 
 In this example, only the `device` option is changed. The source folder is now `artifacts/.pacrunner-build/zgg/p0-cuda/programs/0000`
-and has additional files, which will be discussed below. Next, the `cuda_full` option (alias `cuda_provider`):
+and has additional files, which will be discussed below. Next, the `cuda_full` option (an alias of `cuda_provider`):
 
 ```python
 import pacrunner
@@ -185,6 +185,32 @@ print(rt_gpu(batch, 0).matrix_element)      # should print [2.43239313e-05]
 ```
 
 Note that for `device="cuda_full"`, we need to pass the momenta wrapped in a CuPy array.
+
+## Devices
+
+The `device` option of `Artifact.compile` (and `--device` of `python -m pacrunner.umami`) chooses where
+the matrix elements run. Every device builds UMAMI libraries for MadSpace. All but `cuda_provider`
+identify as CPU providers: MadSpace runs on the CPU and calls them with host memory.
+
+| Device | Alias | Needs | Summary |
+|---|---|---|---|
+| `cpu` | | a C compiler | The program's C, compiled with `cc`; one event per call, f64. The reference build. |
+| `cpu-jit` | | x86-64 with AVX2 and FMA, or aarch64 | The SIMD device's kernel as symjit's scalar code, one event per call; f64, the same bits as `cpu`. |
+| `simd-avx2` | `simd` (x86-64 without AVX-512) | x86-64 with AVX2 and FMA | One symjit SIMD kernel per program, 4 events per call; the same bits as `cpu`. |
+| `simd-avx512` | `simd` (x86-64 with AVX-512) | AVX-512 F and DQ | As `simd-avx2`, 8 events per call. |
+| `simd-neon` | `simd` (aarch64) | aarch64, Linux or macOS | As `simd-avx2`, 2 events per call. |
+| `cuda` | `gpu` (Linux) | an NVIDIA GPU, `nvcc` | The program on the GPU (the UIR interpreter), called from MadSpace's CPU threads: a hybrid provider. |
+| `cuda_provider` | `cuda_full` | an NVIDIA GPU, `nvcc`, MadSpace's CUDA build | A CUDA provider for MadSpace's GPU runtime: everything on the GPU, momenta in GPU memory. MadGraph7 runs need `run.device = ["cuda"]` and `color_accuracy = "lc"`. |
+| `metal` | `gpu` (macOS) | an Apple GPU, macOS | The program on the GPU through Metal, called from the CPU: a hybrid provider, always in mixed precision. |
+
+The `precision` option is `f64` (the default) on every device except `metal`, and also:
+
+- `mixed` on the GPU devices: f32 currents (on `metal` always: f32 and double-f32, since Metal has no f64);
+- `split` on the SIMD devices: each program as two kernels, one in f64 and one in f32 with twice the
+  lanes. A SIMD device's name can carry it: `simd-avx2-split`, `simd-split`.
+
+A SIMD device, or `cpu-jit`, builds only on a machine whose CPU has its instruction set: symjit
+compiles the kernels for the CPU it runs on.
 
 ## MadMatrix
 
