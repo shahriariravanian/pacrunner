@@ -17,7 +17,8 @@ python -m pacrunner --restore-lib PATH.
 
 For each provider of the artifact, replace_lib
   1. builds the single library in API/umami/pacrunner/<provider> (Artifact.compile, single=True), from the
-     recurrence export at the model parameters: those of `parameters`, else of the param card (`param_card`,
+     recurrence export (in an mg7 output with MadGraph7's pyAmpliCol, once the output's check-pyamplicol accepts
+     it, as for the stock library) at the model parameters: those of `parameters`, else of the param card (`param_card`,
      else Cards/param_card.dat of the mg7 output holding the artifact: what MadGraph7 sets), else the
      artifact's defaults;
   2. keeps the stock bundle whole in API/umami.stock (the first time), leaves only the metadata in API/umami
@@ -37,7 +38,9 @@ to the param card, replace_lib again. Devices: cpu, cpu-jit and the SIMD devices
 devices run through pacrunner._madgraph."""
 
 import json
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 from . import _env
@@ -110,6 +113,26 @@ def _stale(path: Path, output, libraries: dict) -> list:
     return [f for f in files if f.is_file()]
 
 
+def _mg7_pyamplicol(output: Path):
+    """the pyAmpliCol of an mg7 output's MadGraph7 (MADGRAPH7/pyamplicol/install), the one MadGraph7 builds the
+    [amplicol] libraries with, once the output's check-pyamplicol accepts it (as MadGraph7 checks before a build:
+    the source it was generated with); the export is made with it, as the stock library is built"""
+    from . import _pyamplicol
+    check = output / "SubProcesses" / "check-pyamplicol"
+    if check.is_file():
+        env = dict(os.environ)
+        env.setdefault("XDG_RUNTIME_DIR", os.path.expanduser("~/.cache/xdg-runtime"))
+        r = subprocess.run([os.fspath(check)], cwd=check.parent, env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise _env.PacRunnerError(f"{output}: MadGraph7's check-pyamplicol refuses its pyAmpliCol (MadGraph7 would "
+                                      f"not build the libraries either):\n{(r.stderr or r.stdout).strip()[-2000:]}")
+    install = Path(_env.madgraph7_of_output(output)) / "pyamplicol" / "install"
+    p = _pyamplicol.from_folder(install)
+    if p is None:
+        raise _env.PacRunnerError(f"{output}: no pyAmpliCol in {install} (MadGraph7's `install pyamplicol`)")
+    return p
+
+
 def _replace_one(path: Path, device, precision, param_card, parameters, force) -> dict:
     from .umami import SINGLE_DEVICES
     device, precision = _env.compile_target(device, precision)
@@ -118,9 +141,11 @@ def _replace_one(path: Path, device, precision, param_card, parameters, force) -
                                   f"{device} (the GPU devices: pacrunner._madgraph)")
     umami, stock = path / "API" / "umami", path / "API" / STOCK
     output = _env.mg7_output_of(path)
+    producer = _mg7_pyamplicol(output) if output is not None else None
     built = {}
     for p in Artifact.provider_metadata(path):
         a = Artifact(path, provider=p)
+        a._producer = producer
         if parameters is not None:
             params = dict(parameters)
         elif output is not None:

@@ -107,6 +107,7 @@ class Artifact:
             if params.is_file() else {}
         self._stock_apis = {}
         self._stock_providers = {}   # parameters (JSON) -> the stock Provider
+        self._producer = None        # the pyAmpliCol to export with, when not the one found (replace_lib: MadGraph7's)
 
     @staticmethod
     def provider_metadata(path):
@@ -155,7 +156,10 @@ class Artifact:
     # ---- pyAmpliCol
 
     def pyamplicol(self, strict=True):
-        """the pyAmpliCol installation that produced the artifact (pacrunner._pyamplicol)"""
+        """the pyAmpliCol installation that produced the artifact (pacrunner._pyamplicol); one set in _producer
+        (replace_lib: MadGraph7's, which its check-pyamplicol accepts for the output) first"""
+        if self._producer is not None:
+            return self._producer
         return _pyamplicol.producer_of(self.path / "artifact.json", near=self.path, strict=strict)
 
     # ---- the stock library
