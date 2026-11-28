@@ -19,6 +19,9 @@ Variants (the suite "cpu" is "full" without the GPU ones; a variant runs where t
   cuda-full-f64, cuda-full-mixed     everything on the GPU (pacrunner device cuda_full, MadSpace's GPU runtime):
                         on NAME_gpu, a copy of the output with run.device = ["cuda"], made here when missing;
                         leading colour only (no full-colour process)
+  single-<v>            for v = cpu, cpu-jit and the SIMD variants: PacRunner's single library in place of the
+                        stock one (python -m pacrunner --replace-lib), run as the output's own generate_events,
+                        on NAME_single-<v>, a copy of the output made here when missing
 
 Passes: A (wall) REPEATS runs of every variant, uninstrumented; B (timer) one run each with PAC_UMAMI_TIMER
 (the time inside umami_matrix_element; not cuda-full, whose calls return once queued on MadSpace's stream);
@@ -55,6 +58,10 @@ VARIANTS = {
     "cuda-full-f64": ("cuda_full", "f64", "cuda-full", True),
     "cuda-full-mixed": ("cuda_full", "mixed", "cuda-full", True),
 }
+# the single library in the stock library's place (replace_lib): the per-program variant's device and precision
+SINGLE = {f"single-{v}": v for v in ("cpu", "cpu-jit", "simd-avx2", "simd-neon", "simd-split-avx2", "simd-split-neon",
+                                     "simd-avx512", "simd-split-avx512")}
+VARIANTS.update({s: VARIANTS[v] for s, v in SINGLE.items()})
 GPU = {"cuda-f64", "cuda-mixed", "metal-mixed", "cuda-full-f64", "cuda-full-mixed"}
 SUITES = {"full": list(VARIANTS), "cpu": [v for v in VARIANTS if v not in GPU]}
 
@@ -121,6 +128,8 @@ def latest_run(out):
 
 
 def output(name, v):
+    if v in SINGLE:
+        return os.path.join(a.bench, f"{name}_{v}")
     return os.path.join(a.bench, name + ("_gpu" if VARIANTS[v][3] else ""))
 
 
@@ -142,6 +151,31 @@ def gpu_copy(name):
     return dst
 
 
+def single_copy(name, v):
+    """NAME_single-<v>: NAME without its runs and PacRunner builds (replace_lib changes its artifacts)"""
+    src, dst = os.path.join(a.bench, name), output(name, v)
+    if not os.path.isdir(dst):
+        shutil.copytree(src, dst, symlinks=True, ignore=lambda d, names: [
+            n for n in names if (d == src and n == "Events") or (os.path.basename(d) == "lib" and n.startswith("pacrunner"))])
+        print(f"  made {dst}", flush=True)
+    return dst
+
+
+def prepare_single(name, v, L):
+    """replace_lib on the copy, then its [amplicol] subprocesses' own build (what generate_events would run first:
+    the copy into lib/), so that no timed run builds"""
+    out = single_copy(name, v)
+    device, precision = VARIANTS[v][:2]
+    log = os.path.join(L, f"prepare-{v}.log")
+    t, rc = run([a.python, "-m", "pacrunner", "--replace-lib", out, "--device", device, "--precision", precision],
+                out, log, env0)
+    for sub in sorted(glob.glob(os.path.join(out, "SubProcesses", "A*", "makefile"))):
+        if rc == 0:
+            dt, rc = run(["make", "-s", "-C", os.path.dirname(sub)], out, log + ".make", env0)
+            t += dt
+    print(f"  prepare {v}: {t:.1f} s" + ("" if rc == 0 else f" FAILED ({rc}; {log})"), flush=True)
+
+
 def one(name, v, key, timer, L):
     out = output(name, v)
     env = dict(env0)
@@ -149,7 +183,7 @@ def one(name, v, key, timer, L):
         env["PAC_UMAMI_TIMER"] = os.path.join(L, f"{key}.timer")
         if os.path.exists(env["PAC_UMAMI_TIMER"]):
             os.remove(env["PAC_UMAMI_TIMER"])
-    if v == "stock":
+    if v == "stock" or v in SINGLE:   # the output's own libraries (a single variant's: PacRunner's, in their place)
         cmd = DRV + ["run", ".", "--device", "stock", "-f"] if timer else [a.runpy, "bin/generate_events", "-f"]
     else:
         cmd = DRV + ["run", ".", "--device", build[v], "-f"]
@@ -187,6 +221,9 @@ for name in a.names.split(","):
     if not a.skip_prepare:
         for v in here:
             if v == "stock":
+                continue
+            if v in SINGLE:
+                prepare_single(name, v, L)
                 continue
             device, precision = VARIANTS[v][:2]
             t, rc = run(DRV + ["prepare", output(name, v), "--device", device, "--precision", precision, "--python", a.python],

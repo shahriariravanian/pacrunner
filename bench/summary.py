@@ -2,7 +2,7 @@
 ×cpu: the min walls' ratios. ME µs/pt: the time inside umami_matrix_element per event (pass B, the timer
 run; thread-µs summed over MadSpace's threads, so a GPU variant's includes threads waiting for the shared
 GPU); cuda-full: pass C, marked *, 64k-event batches, synchronized (µs/event over all channels). σ against
-stock's; events: the same bits as stock's, as cpu's?"""
+stock's; events: the same bits as stock's, as cpu's? (a single-<v> variant: also as <v>'s?)"""
 import glob
 import json
 import os
@@ -15,6 +15,7 @@ import numpy as np
 L = sys.argv[1]
 ORDER = ["stock", "cpu", "cpu-jit", "simd-avx2", "simd-neon", "simd-split-avx2", "simd-split-neon", "simd-avx512",
          "simd-split-avx512", "cuda-f64", "cuda-mixed", "metal-mixed", "cuda-full-f64", "cuda-full-mixed"]
+ORDER = [w for v in ORDER for w in (v, f"single-{v}")]   # each single library after its per-program variant
 
 
 def same(a, b):
@@ -65,6 +66,9 @@ for name in sorted(os.listdir(L)):
             tags.append("= stock" if same(ev, sev) else "≠ stock")
         if v not in ("stock", "cpu") and cev is not None:
             tags.append("= cpu" if same(ev, cev) else "≠ cpu")
+        base = v[len("single-"):] if v.startswith("single-") else None
+        if base not in (None, "cpu") and base in ref:
+            tags.append(f"= {base}" if same(ev, ref[base][2]) else f"≠ {base}")
         xs = f"{sw / min(walls):6.2f}x" if sw else ""
         xc = f"{cw / min(walls):5.2f}x" if cw and v != "stock" else ""
         rel = "" if v == "stock" or not ss else f"{sigma / ss - 1:+.1e}"
