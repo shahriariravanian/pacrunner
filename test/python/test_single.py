@@ -305,6 +305,39 @@ class Replace(unittest.TestCase):
         with self.assertRaises(_env.PacRunnerError):
             restore_lib(self.artifact)
 
+    def test_defaults(self):
+        from pacrunner import replace_lib
+        from pacrunner._replace import default_target
+        best = _env.simd_device()
+        self.assertEqual(default_target(), (best, "split") if best else ("cpu", "f64"))
+        self.assertEqual(default_target("cpu"), ("cpu", "f64"))
+        if best:
+            self.assertEqual(default_target("simd"), (best, "split"))
+            self.assertEqual(default_target("simd", "f64"), (best, "f64"))
+            self.assertEqual(default_target("simd-avx2"), ("simd-avx2", "split"))
+            self.assertEqual(default_target("cpu-jit"), ("cpu-jit", "f64"))
+        (r,) = replace_lib(self.artifact)
+        self.assertEqual((r["device"], r["precision"]), default_target())
+        self.assertEqual(self.calls[0][2:4], default_target())
+
+    def test_generated_again(self):
+        """a replacement keeps the stock bundle once; after the artifact's bundle is generated again (a stock
+        API/umami), the next replacement keeps the new one"""
+        from pacrunner import replace_lib, restore_lib
+        umami, stock = self.artifact / "API" / "umami", self.artifact / "API" / "umami.stock"
+        replace_lib(self.artifact, device="cpu")
+        replace_lib(self.artifact, device="cpu", force=True)
+        self.assertEqual(tree(stock), self.stock)                     # the second kept it as it was
+        shutil.rmtree(umami)                                          # generated again: a newer stock bundle
+        shutil.copytree(stock, umami)
+        (umami / "umami.c").write_text("/* generated again */\n")
+        newer = tree(umami)
+        replace_lib(self.artifact, device="cpu")
+        self.assertEqual(tree(stock), newer)
+        self.assertEqual(sorted(f.name for f in umami.iterdir()), ["Makefile", "metadata.json", "pacrunner"])
+        restore_lib(self.artifact)
+        self.assertEqual(tree(umami), newer)
+
     def test_refusals(self):
         from pacrunner import replace_lib
         with self.assertRaises(_env.PacRunnerError):

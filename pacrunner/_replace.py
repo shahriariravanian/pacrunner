@@ -12,7 +12,8 @@ the provider, the stock library's interface) in its place:
     pacrunner.replace_lib("OUTPUT", device="cpu")                             # or every one of an output
     pacrunner.restore_lib("OUTPUT")                                            # the stock bundle back
 
-or from the shell: python -m pacrunner --replace-lib PATH [--device D] [--precision P] [--param-card F],
+or from the shell: python -m pacrunner --replace-lib PATH [--device D] [--precision P] [--param-card F] (default: this machine's
+SIMD device, split; cpu where it has none),
 python -m pacrunner --restore-lib PATH.
 
 For each provider of the artifact, replace_lib
@@ -21,7 +22,8 @@ For each provider of the artifact, replace_lib
      it, as for the stock library) at the model parameters: those of `parameters`, else of the param card (`param_card`,
      else Cards/param_card.dat of the mg7 output holding the artifact: what MadGraph7 sets), else the
      artifact's defaults;
-  2. keeps the stock bundle whole in API/umami.stock (the first time), leaves only the metadata in API/umami
+  2. keeps the stock bundle whole in API/umami.stock (when API/umami holds one: the first time, or after the
+     artifact was generated again; a later replace_lib keeps it), leaves only the metadata in API/umami
      (pacrunner, pyAmpliCol and MadGraph7 read it) and writes a Makefile whose `shared` (and `all`) copies
      the single library to BUILD_DIR under the stock library's name (default BUILD_DIR as the stock
      Makefile's), and pacrunner/replace.json (what was built);
@@ -35,7 +37,9 @@ Artifact.stock() and the like build the stock library from API/umami.stock meanw
 
 The library carries the export's model parameters and refuses others (umami_set_parameter): after a change
 to the param card, replace_lib again. Devices: cpu, cpu-jit and the SIMD devices (f64 or split); the GPU
-devices run through pacrunner._madgraph."""
+devices run through pacrunner._madgraph. "simd" is the building machine's best SIMD device (simd-avx512 where
+the CPU has AVX-512): a library runs only where the CPU has its instruction set (umami_initialize refuses it
+elsewhere), so build on the machines that run it, or name the device (simd-avx2)."""
 
 import json
 import os
@@ -86,6 +90,12 @@ def replaced(artifact) -> bool:
     return (Path(artifact) / "API" / STOCK).is_dir()
 
 
+def is_ours(umami: Path) -> bool:
+    """whether API/umami is replace_lib's (its Makefile copies PacRunner's library), not a stock bundle"""
+    makefile = umami / "Makefile"
+    return makefile.is_file() and makefile.read_text(errors="replace").startswith(MAKEFILE.splitlines()[0])
+
+
 def _metadata_names(umami: Path) -> set:
     """the bundle's metadata files (metadata.json, and a provider index's metadata files)"""
     names = {"metadata.json"}
@@ -133,9 +143,20 @@ def _mg7_pyamplicol(output: Path):
     return p
 
 
+def default_target(device=None, precision=None) -> tuple:
+    """(device, precision) of a replacement: the fastest CPU build by default, this machine's SIMD device in
+    split precision (cpu, f64, on a machine with no SIMD device); a precision not given is split on a SIMD
+    device, else f64"""
+    if device is None:
+        device = "simd" if _env.simd_device() else "cpu"
+    if precision is None:
+        precision = "split" if _env.device_name(device.removesuffix("-split")) in _env.SIMD_DEVICES else "f64"
+    return _env.compile_target(device, precision)
+
+
 def _replace_one(path: Path, device, precision, param_card, parameters, force) -> dict:
     from .umami import SINGLE_DEVICES
-    device, precision = _env.compile_target(device, precision)
+    device, precision = default_target(device, precision)
     if device not in SINGLE_DEVICES:
         raise _env.PacRunnerError(f"replace_lib builds a single library for devices {', '.join(SINGLE_DEVICES)}, not "
                                   f"{device} (the GPU devices: pacrunner._madgraph)")
@@ -164,10 +185,11 @@ def _replace_one(path: Path, device, precision, param_card, parameters, force) -
         a.compile(folder, device, precision, parameters=params, force=force, single=True)
         built[p] = {"library": a.metadata["provider"]["library"], "folder": f"{FOLDER}/{p}",
                     "parameters": params or {}}
-    if not stock.is_dir():   # the first replacement: the stock bundle kept whole
+    if not is_ours(umami):   # a stock bundle in API/umami (the first replacement, or regenerated since): kept whole
         tmp = path / "API" / (STOCK + ".tmp")
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.copytree(umami, tmp, ignore=shutil.ignore_patterns(FOLDER), symlinks=True)
+        shutil.rmtree(stock, ignore_errors=True)   # an older stock bundle: the regenerated one replaces it
         tmp.rename(stock)
         keep = _metadata_names(umami) | {FOLDER}
         for f in umami.iterdir():
@@ -185,9 +207,11 @@ def _replace_one(path: Path, device, precision, param_card, parameters, force) -
             "removed": [str(f) for f in removed]}
 
 
-def replace_lib(path, device="cpu", precision="f64", param_card=None, parameters=None, force=False) -> list:
+def replace_lib(path, device=None, precision=None, param_card=None, parameters=None, force=False) -> list:
     """PacRunner's single library in place of the stock UMAMI library of the artifact `path` (or of every
-    [amplicol] artifact of the mg7 output `path`); see the module. `parameters` ({name: value}) or
+    [amplicol] artifact of the mg7 output `path`); see the module. `device` (default: this machine's SIMD device,
+    "simd", or cpu where it has none) and `precision` (default: split on a SIMD device, else f64) as
+    Artifact.compile's. `parameters` ({name: value}) or
     `param_card` (in an mg7 output; default its Cards/param_card.dat) set the model; `force` builds again.
     Returns one summary per artifact: {"artifact", "device", "precision", "providers", "removed"}."""
     return [_replace_one(p, device, precision, param_card, parameters, force) for p in artifacts_of(path)]

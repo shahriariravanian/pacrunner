@@ -307,7 +307,7 @@ PacRunner can also stand in for pyAmpliCol's own UMAMI library, with no change t
 MadGraph7: `generate_events` then runs PacRunner's code as if it were pyAmpliCol's.
 
 ```sh
-python -m pacrunner --replace-lib processes/zgg --device simd    # every [amplicol] subprocess of the output
+python -m pacrunner --replace-lib processes/zgg                  # every [amplicol] subprocess of the output
 cd processes/zgg && ./bin/generate_events -f                     # builds and runs PacRunner's library
 python -m pacrunner --restore-lib processes/zgg                  # pyAmpliCol's library back
 ```
@@ -317,8 +317,8 @@ or from Python:
 ```python
 import pacrunner
 
-pacrunner.replace_lib("processes/zgg", device="simd")   # device, precision="f64", param_card=None,
-                                                         # parameters=None ({name: value}), force=False
+pacrunner.replace_lib("processes/zgg")   # device=None, precision=None, param_card=None,
+                                         # parameters=None ({name: value}), force=False
 pacrunner.restore_lib("processes/zgg")
 ```
 
@@ -348,8 +348,16 @@ stock library.
 
 Notes:
 
-- Devices: `cpu`, `cpu-jit` and the SIMD devices, with `--precision split` (or a `-split` device). The
-  GPU devices run through `Provider.run` (above).
+- Devices: `cpu`, `cpu-jit` and the SIMD devices, f64 or split. The default is the fastest CPU build:
+  `simd` (this machine's SIMD device) in split precision, or `cpu` on a machine with none. A precision
+  not given is `split` on a SIMD device and `f64` on `cpu` and `cpu-jit`. The GPU devices run through
+  `Provider.run` (above).
+- `simd` is the building machine's best instruction set (`simd-avx512` where the CPU has AVX-512). The
+  library runs only on CPUs with that instruction set: elsewhere it refuses to load and MadGraph7 stops.
+  Replace the library on the machines that run the events, or name the device (`--device simd-avx2`).
+- Running `replace_lib` again (another device, `--force`) keeps the stock bundle saved the first time.
+  If the artifact is generated again, so that `API/umami` is a stock bundle once more, the next
+  `replace_lib` saves the new one.
 - The library is built at the model parameters of the output's `Cards/param_card.dat` (`--param-card`
   for another card; outside an output, the artifact's defaults) and refuses other values. After you
   change the param card, run `--replace-lib` again.

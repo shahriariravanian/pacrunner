@@ -13,9 +13,10 @@ def main(argv=None) -> int:
     what.add_argument("--replace-lib", metavar="PATH", help="an artifact or an mg7 output: build PacRunner's single "
                       "library and put it in the stock library's place")
     what.add_argument("--restore-lib", metavar="PATH", help="an artifact or an mg7 output: the stock library back")
-    ap.add_argument("--device", default="cpu", help="cpu (default), cpu-jit, a SIMD device (simd-avx2, simd-avx512, "
-                    "simd-neon, simd: this machine's), with -split for the split kernels")
-    ap.add_argument("--precision", default="f64", choices=("f64", "split"))
+    ap.add_argument("--device", help="simd (default: this machine's SIMD device, cpu where it has none), a SIMD "
+                    "device (simd-avx2, simd-avx512, simd-neon), with -split for the split kernels, cpu, or cpu-jit")
+    ap.add_argument("--precision", choices=("f64", "split"), help="split (the default on a SIMD device) or f64 "
+                    "(the default, and the only one, of cpu and cpu-jit)")
     ap.add_argument("--param-card", help="the model's parameters (default: the mg7 output's Cards/param_card.dat; "
                     "outside an output the artifact's defaults)")
     ap.add_argument("--force", action="store_true", help="build again even when built for the same settings")
