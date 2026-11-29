@@ -943,16 +943,19 @@ def jit_kernel(app: dict, isa: str, what: str, folder) -> bytes:
     return code
 
 
-def compile_simd(path, prog: Lowered, isa: Optional[str] = None, precision: str = "f64", scalar: bool = False):
+def compile_simd(path, prog: Lowered, isa: Optional[str] = None, precision: str = "f64", scalar: bool = False,
+                 symbol_prefix: str = ""):
     """the folder of `prog` (see the module) for the instruction set `isa` ("avx2", "avx512", "neon";
     default host_isa()); returns `path`. The kernel: kernel.o (x86-64) or kernel.S + kernel.bin (aarch64),
     pac_kernel, kernel.h. precision "split": the split kernels (compile_simd_split). scalar: device cpu-jit's
     folder: the same application (isa's fragments, default _env.cpu_jit_isa()), but symjit's scalar kernel of it
-    (dump "scalar"), one event a call: the cpu runner's bits, from symjit's code instead of the C compiler's"""
+    (dump "scalar"), one event a call: the cpu runner's bits, from symjit's code instead of the C compiler's.
+    symbol_prefix: the objects' symbols are <prefix>pac_kernel (and so on; the headers keep pac_kernel: a single
+    library renames the name in its program's code, umami_program_single.c)"""
     if precision in ("split", "mixed"):
         if scalar:
             raise SimdError("device cpu-jit is f64 only")
-        return compile_simd_split(path, prog, isa)
+        return compile_simd_split(path, prog, isa, symbol_prefix)
     if precision != "f64":
         raise SimdError(f"precision {precision!r}: f64 or split")
     from .. import _env
@@ -967,7 +970,7 @@ def compile_simd(path, prog: Lowered, isa: Optional[str] = None, precision: str 
     (path / "kernel.json").write_text(json.dumps(app))
     (path / "runner.h").write_text(runner_h(prog, isa, scalar=scalar))
     code = jit_kernel(app, isa, "scalar" if scalar else "simd", path)
-    elf.write_object(path, "kernel", "pac_kernel", code, isa)
+    elf.write_object(path, "kernel", symbol_prefix + "pac_kernel", code, isa)
     n = 1 if scalar else LANES[isa]
     what = f"{prog.process} {prog.colour}, " + (f"{CPU_JIT} (symjit's scalar kernel, simd-{isa}'s application)"
                                                 if scalar else f"simd-{isa}")
@@ -976,7 +979,7 @@ def compile_simd(path, prog: Lowered, isa: Optional[str] = None, precision: str 
     return path
 
 
-def compile_simd_split(path, prog: Lowered, isa: Optional[str] = None):
+def compile_simd_split(path, prog: Lowered, isa: Optional[str] = None, symbol_prefix: str = ""):
     """compile_simd(precision = "split"): the split kernels (codegen/compile_split.py) for `isa`: kernel A
     in f64 (kernelA, pac_kernel_a: the momenta to the transfers, its f64 lanes) and kernel B in f32
     (kernelB, pac_kernel_b: the transfers to the outputs, twice the lanes: symjit's f32 twin of its f64
@@ -999,7 +1002,7 @@ def compile_simd_split(path, prog: Lowered, isa: Optional[str] = None):
     for tag, app, dump, m in (("A", app_a, "simd", n), ("B", app_b, "simd-f32", 2 * n)):
         code = jit_kernel(app, isa, dump, path)
         symbol = f"pac_kernel_{tag.lower()}"
-        elf.write_object(path, f"kernel{tag}", symbol, code, isa)
+        elf.write_object(path, f"kernel{tag}", symbol_prefix + symbol, code, isa)
         (path / f"kernel{tag}.h").write_text(elf.header(
             symbol, m, app["program"]["count_states"], app["program"]["count_obs"], elf.stack_bytes(app, n),
             what + (", kernel A (f64)" if tag == "A" else ", kernel B (f32: floats, call with idx / 2)")))

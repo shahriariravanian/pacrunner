@@ -70,6 +70,9 @@ def read_table(libraries):
         table = json.load(f)
     if table.get("kind") != "pacrunner-umami-libraries":
         raise ValueError(f"{path}: not the output of PacRunner's umami_libraries")
+    if table.get("single"):
+        raise ValueError(f"{path}: a single library (the stock library's interface): MadGraph7 runs it in the "
+                         "stock library's place, pacrunner.replace_lib (python -m pacrunner --replace-lib)")
     return table, os.path.dirname(os.path.abspath(path))
 
 

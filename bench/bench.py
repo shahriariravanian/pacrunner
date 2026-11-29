@@ -19,6 +19,9 @@ Variants (the suite "cpu" is "full" without the GPU ones; a variant runs where t
   cuda-full-f64, cuda-full-mixed     everything on the GPU (pacrunner device cuda_full, MadSpace's GPU runtime):
                         on NAME_gpu, a copy of the output with run.device = ["cuda"], made here when missing;
                         leading colour only (no full-colour process)
+  single-<v>            for v = cpu, cpu-jit and the SIMD variants: PacRunner's single library in place of the
+                        stock one (python -m pacrunner --replace-lib), run as the output's own generate_events,
+                        on NAME_single-<v>, a copy of the output made here when missing
 
 Passes: A (wall) REPEATS runs of every variant, uninstrumented; B (timer) one run each with PAC_UMAMI_TIMER
 (the time inside umami_matrix_element; not cuda-full, whose calls return once queued on MadSpace's stream);
@@ -55,6 +58,10 @@ VARIANTS = {
     "cuda-full-f64": ("cuda_full", "f64", "cuda-full", True),
     "cuda-full-mixed": ("cuda_full", "mixed", "cuda-full", True),
 }
+# the single library in the stock library's place (replace_lib): the per-program variant's device and precision
+SINGLE = {f"single-{v}": v for v in ("cpu", "cpu-jit", "simd-avx2", "simd-neon", "simd-split-avx2", "simd-split-neon",
+                                     "simd-avx512", "simd-split-avx512")}
+VARIANTS.update({s: VARIANTS[v] for s, v in SINGLE.items()})
 GPU = {"cuda-f64", "cuda-mixed", "metal-mixed", "cuda-full-f64", "cuda-full-mixed"}
 SUITES = {"full": list(VARIANTS), "cpu": [v for v in VARIANTS if v not in GPU]}
 
@@ -99,7 +106,19 @@ if unknown:
 variants = [v for v in wanted if have(VARIANTS[v][2])]
 skipped = [v for v in wanted if v not in variants]
 build = {v: _env.library_name(*VARIANTS[v][:2]) for v in variants if v != "stock"}   # run --device <build>
-print(f"{time.strftime('%Y-%m-%d %H:%M')} | {os.uname().nodename} ({platform.machine()}) | suite {a.suite} | "
+
+
+def show(path):
+    """a path as printed into bench.out (which may be shared): relative to $BENCH or $LOGS, else ~-relative"""
+    for root, name in ((a.logs, "$LOGS"), (a.bench, "$BENCH")):
+        r = os.path.abspath(root)
+        if path == r or path.startswith(r + os.sep):
+            return name + path[len(r):]
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path.startswith(home + os.sep) else path
+
+
+print(f"{time.strftime('%Y-%m-%d %H:%M')} | {platform.machine()} | suite {a.suite} | "
       f"variants {', '.join(variants)}" + (f" | not on this machine: {', '.join(skipped)}" if skipped else ""), flush=True)
 if a.list:
     sys.exit()
@@ -121,6 +140,8 @@ def latest_run(out):
 
 
 def output(name, v):
+    if v in SINGLE:
+        return os.path.join(a.bench, f"{name}_{v}")
     return os.path.join(a.bench, name + ("_gpu" if VARIANTS[v][3] else ""))
 
 
@@ -138,8 +159,34 @@ def gpu_copy(name):
     card = os.path.join(dst, "Cards", "run_card.toml")
     text = re.sub(r"^device = .*$", 'device = ["cuda"]', open(card).read(), flags=re.M)
     open(card, "w").write(text)
-    print(f"  made {dst}", flush=True)
+    print(f"  made {show(dst)}", flush=True)
     return dst
+
+
+def single_copy(name, v):
+    """NAME_single-<v>: NAME without its runs and PacRunner builds (replace_lib changes its artifacts)"""
+    src, dst = os.path.join(a.bench, name), output(name, v)
+    if not os.path.isdir(dst):
+        shutil.copytree(src, dst, symlinks=True, ignore=lambda d, names: [
+            n for n in names if (d == src and n == "Events") or (os.path.basename(d) == "lib" and n.startswith("pacrunner"))])
+        print(f"  made {show(dst)}", flush=True)
+    return dst
+
+
+def prepare_single(name, v, L):
+    """replace_lib on the copy, then its [amplicol] subprocesses' own build (what generate_events would run first:
+    the copy into lib/), so that no timed run builds"""
+    out = single_copy(name, v)
+    device, precision = VARIANTS[v][:2]
+    log = os.path.join(L, f"prepare-{v}.log")
+    t, rc = run([a.python, "-m", "pacrunner", "--replace-lib", out, "--device", device, "--precision", precision],
+                out, log, env0)
+    for sub in sorted(glob.glob(os.path.join(out, "SubProcesses", "A*", "makefile"))):
+        if rc == 0:
+            dt, rc = run(["make", "-s", "-C", os.path.dirname(sub)], out, log + ".make", env0)
+            t += dt
+    print(f"  prepare {v}: {t:.1f} s" + ("" if rc == 0 else f" FAILED ({rc}; {show(log)})"), flush=True)
+    return rc
 
 
 def one(name, v, key, timer, L):
@@ -149,13 +196,13 @@ def one(name, v, key, timer, L):
         env["PAC_UMAMI_TIMER"] = os.path.join(L, f"{key}.timer")
         if os.path.exists(env["PAC_UMAMI_TIMER"]):
             os.remove(env["PAC_UMAMI_TIMER"])
-    if v == "stock":
+    if v == "stock" or v in SINGLE:   # the output's own libraries (a single variant's: PacRunner's, in their place)
         cmd = DRV + ["run", ".", "--device", "stock", "-f"] if timer else [a.runpy, "bin/generate_events", "-f"]
     else:
         cmd = DRV + ["run", ".", "--device", build[v], "-f"]
     wall, rc = run(cmd, out, os.path.join(L, f"{key}.log"), env)
     if rc != 0:
-        print(f"  {key}: FAILED ({rc}; {os.path.join(L, key + '.log')})", flush=True)
+        print(f"  {key}: FAILED ({rc}; {show(os.path.join(L, key + '.log'))})", flush=True)
         return
     open(os.path.join(L, f"{key}.wall"), "w").write(f"{wall:.2f}\n")
     open(os.path.join(L, f"{key}.dir"), "w").write(latest_run(out) + "\n")
@@ -170,14 +217,14 @@ def points(name, v, L):
                      "--events", "64000", "--repeats", "5", "--no-stock"], output(name, v),
                     os.path.join(L, f"points-{v}.log"), env)
         last = open(os.path.join(L, f"points-{v}.log")).read().strip().splitlines()[-1:] or [""]
-        print(f"  points-{v}: " + (last[0] if rc == 0 else f"FAILED ({rc}; {os.path.join(L, f'points-{v}.log')})"), flush=True)
+        print(f"  points-{v}: " + (last[0] if rc == 0 else f"FAILED ({rc}; {show(os.path.join(L, f'points-{v}.log'))})"), flush=True)
 
 
 for name in a.names.split(","):
     L = os.path.join(a.logs, name)
     os.makedirs(L, exist_ok=True)
     if not os.path.isdir(os.path.join(a.bench, name)):
-        print(f"== {name}: no output in {a.bench}", flush=True)
+        print(f"== {name}: no output in $BENCH", flush=True)
         continue
     here = [v for v in variants if not VARIANTS[v][3] or lc(os.path.join(a.bench, name))]
     print(f"== {name}" + ("" if here == variants else f" (full colour: no {', '.join(v for v in variants if v not in here)})"),
@@ -185,13 +232,22 @@ for name in a.names.split(","):
     if any(VARIANTS[v][3] for v in here):
         gpu_copy(name)
     if not a.skip_prepare:
+        failed = []
         for v in here:
             if v == "stock":
                 continue
-            device, precision = VARIANTS[v][:2]
-            t, rc = run(DRV + ["prepare", output(name, v), "--device", device, "--precision", precision, "--python", a.python],
-                        output(name, v), os.path.join(L, f"prepare-{v}.log"), env0)
-            print(f"  prepare {v}: {t:.1f} s" + ("" if rc == 0 else f" FAILED ({rc})"), flush=True)
+            if v in SINGLE:
+                rc = prepare_single(name, v, L)
+            else:
+                device, precision = VARIANTS[v][:2]
+                t, rc = run(DRV + ["prepare", output(name, v), "--device", device, "--precision", precision,
+                                   "--python", a.python], output(name, v), os.path.join(L, f"prepare-{v}.log"), env0)
+                print(f"  prepare {v}: {t:.1f} s" + ("" if rc == 0 else f" FAILED ({rc})"), flush=True)
+            if rc != 0:
+                failed.append(v)
+        if failed:   # not timed: a single variant would time the stock libraries in its place
+            print(f"  not timed (prepare failed): {', '.join(failed)}", flush=True)
+            here = [v for v in here if v not in failed]
     for r in range(1, a.repeats + 1):
         for v in here:
             one(name, v, f"wall-{v}-{r}", False, L)

@@ -413,6 +413,143 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
     return str(so)
 
 
+# ---- the single library: every program of the provider in one library (c/umami_single.h) ---------------------
+
+SINGLE_DEVICES = ("cpu", CPU_JIT, *SIMD_DEVICES)   # the devices a single library is built for
+SINGLE_LIBRARY = "libumami.so"                     # its name (on macOS too, as the stock library's)
+UMAMI_FUNCTIONS = ("umami_get_meta", "umami_supported_inputs", "umami_required_inputs", "umami_supported_outputs",
+                   "umami_initialize", "umami_set_parameter", "umami_get_parameter", "umami_matrix_element", "umami_free")
+KERNEL_SYMBOLS = ("pac_kernel", "pac_kernel_a", "pac_kernel_b")
+# runner.c's global definitions (codegen.compile writes them at the start of a line; static ones start "static")
+_RUNNER_GLOBAL = re.compile(r"^(?:const\s+)?(?:double|float|int|void)\s+(\w+)\s*[\[(]", re.M)
+
+
+def program_prefix(k: int) -> str:
+    """program k's names in a single library: pac_p<k>_<name>"""
+    return f"pac_p{k:04d}"
+
+
+def single_names_h(prefix: str, runner_c: Optional[str] = None) -> str:
+    """single_names.h of a program (umami_program_single.c): its table's name and the renames of its global
+    names, umami_pac.c's UMAMI functions, the kernels' symbols and (`runner_c`, the CPU) runner.c's"""
+    names = list(UMAMI_FUNCTIONS) + list(KERNEL_SYMBOLS)
+    if runner_c is not None:
+        names += [n for n in _RUNNER_GLOBAL.findall(runner_c) if n not in names]
+    lines = [f"/* the program's names ({prefix}_): written by PacRunner's umami_libraries, included by "
+             "umami_program_single.c */", f"#define PAC_PROGRAM_TABLE {prefix}_program"]
+    lines += [f"#define {n} {prefix}_{n}" for n in names]
+    return "\n".join(lines) + "\n"
+
+
+def defined_globals(obj) -> list[str]:
+    """the global symbols an object file defines (nm; without macOS's leading underscore)"""
+    r = subprocess.run(["nm", "-g", os.fspath(obj)], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise UmamiError(f"nm -g {obj} failed ({r.returncode}): {r.stderr}")
+    names = []
+    for line in r.stdout.splitlines():
+        f = line.split()
+        if len(f) >= 2 and f[-2] not in ("U", "u", "w", "v"):
+            name = f[-1]
+            names.append(name[1:] if sys.platform == "darwin" and name.startswith("_") else name)
+    return names
+
+
+def build_single_program(dir, k: int, lib: UmamiLibrary, l: Lowered, provider: dict, exported_count: int, parameters, *,
+                         cc: Optional[str] = None, cflags: Flags = ("-O2",), device: str = "cpu",
+                         precision: str = "f64") -> list:
+    """program k of a single library in `dir`: the per-program library's folder (codegen.compile on the CPU;
+    compile_simd on a SIMD device or cpu-jit, the kernels' symbols prefixed) and umami_program_single.c compiled
+    with the program's names (single_names.h) and the per-program library's flags; returns its objects (the
+    program's, then its kernels'). Every global symbol they define must carry the program's prefix (checked:
+    the programs share one library)."""
+    if int(provider["particle_count"]) != l.legs:
+        raise UmamiError(f"{lib.process} {lib.colour}: the provider has {provider['particle_count']} particles, "
+                         f"the program {l.legs} legs")
+    cc = _flags(cc or find_cc() or "cc")
+    dir = Path(dir)
+    prefix = program_prefix(k)
+    l = permuted(l, lib.permutation)   # the library reads the caller's legs
+    simd = device in SIMD_DEVICES or device == CPU_JIT
+    if simd:
+        try:
+            codegen.compile_simd(dir, l, isa=ISAS.get(device), precision=precision, scalar=device == CPU_JIT,
+                                 symbol_prefix=prefix + "_")
+        except codegen.CompileError as e:
+            raise UmamiError(f"{lib.process} {lib.colour}: {e}") from e
+    else:
+        codegen.compile(dir, l, interpreter=False)
+    (tables, program) = umami_program_h(lib, l, provider, exported_count, parameters)
+    (dir / "umami_tables.h").write_text(tables, encoding="utf-8")
+    (dir / "umami_program.h").write_text(program, encoding="utf-8")
+    for f in ("umami_pac.c", "umami_finish.h", "umami.h", "umami_single.h", "umami_program_single.c"):
+        shutil.copyfile(C_DIR / f, dir / f)
+    (dir / "single_names.h").write_text(single_names_h(prefix, None if simd else (dir / "runner.c").read_text()))
+    flags = (["-DPAC_SIMD", "-pthread"] + (["-DPAC_SIMD_SPLIT"] if precision == "split" else [])) if simd else []
+    obj = dir / "program.o"
+    _run([*cc, *_flags(cflags), "-std=c99", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden", *flags, "-c", "-o", obj,
+          dir / "umami_program_single.c"])
+    objects = [obj]
+    if simd:
+        for stem in (("kernelA", "kernelB") if precision == "split" else ("kernel",)):
+            if (dir / f"{stem}.S").is_file():   # aarch64: the kernel's bytes in an assembler file
+                _run([*cc, "-c", "-o", dir / f"{stem}.o", dir / f"{stem}.S"])
+            if not (dir / f"{stem}.o").is_file():
+                raise UmamiError(f"{lib.process} {lib.colour}: compile_simd wrote no {stem} object in {dir}")
+            objects.append(dir / f"{stem}.o")
+    for o in objects:
+        stray = [s for s in defined_globals(o) if not s.startswith(prefix + "_")]
+        if stray:
+            raise UmamiError(f"{lib.process} {lib.colour}: {o} defines {', '.join(stray[:5])} without the program's "
+                             f"prefix {prefix}_: the programs would clash in one library")
+    return objects
+
+
+def single_table_h(channels: list, particle_count: int, count: int) -> str:
+    """single_table.h (umami_single.c): the programs' tables and each channel's flavour -> program"""
+    lines = ["/* the provider's programs and channels: written by PacRunner's umami_libraries, included by "
+             "umami_single.c */", "#ifndef SINGLE_TABLE_H", "#define SINGLE_TABLE_H", "",
+             f"#define PAC_PROGRAM_COUNT {count}", f"#define PAC_CHANNEL_COUNT {len(channels)}",
+             f"#define PAC_PARTICLES {int(particle_count)}", ""]
+    lines += [f"extern PacProgram const {program_prefix(k)}_program;" for k in range(count)]
+    lines += ["", "static PacProgram const *const pac_programs[PAC_PROGRAM_COUNT] = {"]
+    lines += [f"    &{program_prefix(k)}_program," for k in range(count)]
+    lines += ["};", ""]
+    lines += [f"static int const pac_channel{c}[] = {{{', '.join(str(k) for k in fl)}}};" for c, fl in enumerate(channels)]
+    lines += ["", "static struct { size_t flavours; int const *programs; } const pac_channels[PAC_CHANNEL_COUNT] = {"]
+    lines += [f"    {{{len(fl)}, pac_channel{c}}}," for c, fl in enumerate(channels)]
+    lines += ["};", "", "#endif"]
+    return "\n".join(lines) + "\n"
+
+
+def link_single_library(dir, objects: list, channels: list, provider: dict, count: int, *, cc: Optional[str] = None,
+                        cflags: Flags = ("-O2",), device: str = "cpu") -> str:
+    """the single library dir/libumami.so: the dispatcher (umami_single.c, single_table.h) and the programs'
+    objects (on the CPU with pacops.c, once), only the UMAMI functions exported"""
+    cc = _flags(cc or find_cc() or "cc")
+    dir = Path(dir)
+    for f in ("umami_single.c", "umami_single.h", "umami.h"):
+        shutil.copyfile(C_DIR / f, dir / f)
+    (dir / "single_table.h").write_text(single_table_h(channels, provider["particle_count"], count))
+    base = [*cc, *_flags(cflags), "-std=c99", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden"]
+    _run([*base, "-c", "-o", dir / "umami_single.o", dir / "umami_single.c"])
+    shared = []
+    if device == "cpu":   # the programs' runner.c call pacops
+        for f in ("pacops.c", "pacops.h"):
+            shutil.copyfile(C_DIR / f, dir / f)
+        _run([*base, "-c", "-o", dir / "pacops.o", dir / "pacops.c"])
+        shared.append(dir / "pacops.o")
+    if sys.platform == "darwin":
+        (dir / "umami.exports").write_text("".join(f"_{n}\n" for n in UMAMI_FUNCTIONS))
+        exports = ["-Wl,-exported_symbols_list", dir / "umami.exports"]
+    else:
+        (dir / "umami.map").write_text("{ global: " + " ".join(f"{n};" for n in UMAMI_FUNCTIONS) + " local: *; };\n")
+        exports = [f"-Wl,--version-script={dir / 'umami.map'}"]
+    so = dir / SINGLE_LIBRARY
+    _run([*cc, "-shared", "-o", so, dir / "umami_single.o", *objects, *shared, *exports, "-lm", "-pthread"])
+    return str(so)
+
+
 # ---- the provider ---------------------------------------------------------------------------------------------
 
 def export_programs(d: dict) -> dict:
@@ -484,7 +621,7 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
                     cc: Optional[str] = None, cflags: Flags = ("-O2",), device: str = "cpu", cuda_arch: str = "native",
                     nvcc: Optional[str] = None, gpu_slots: int = 0, gpu_memory: int = GPU_MEMORY_DEFAULT,
                     precision: str = "f64", fmad: Optional[bool] = None, nvflags: Flags = ("-O3",), quiet: bool = False,
-                    jobs: Optional[int] = None) -> str:
+                    jobs: Optional[int] = None, single: bool = False) -> str:
     """One UMAMI library per (process, colour flow, permutation) of the artifact's UMAMI provider
     (`metadata`: the artifact's API/umami/metadata.json), its program from the recurrence export
     `export` of the same artifact; written into `dir`, with `dir/umami_pac.json` (the libraries and
@@ -512,7 +649,14 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
     `"simd-neon"` (aarch64), or `"simd"` (this machine's): each program as one symjit kernel for that
     instruction set as an object file, the CPU build's bits; precision "split" (or a device name ending
     in -split): the split kernels, f64 and f32. The libraries are built in parallel (`jobs` at a time;
-    default: the CPUs)."""
+    default: the CPUs).
+
+    `single`: one library for the whole provider instead, dir/libumami.so (c/umami_single.h): every program
+    compiled with its own names (programs/<k>/program.o) and linked with a dispatcher that takes every
+    channel and flavour, as pyAmpliCol's stock library does, so it can stand in its place (replace_lib).
+    The same code and the same bits as the per-program libraries. Devices cpu, cpu-jit and the SIMD devices
+    (f64 or split), not the interpreter. umami_pac.json then lists that one library (every flavour on it,
+    "single": true) and the programs ("programs"; per channel "flavor_programs")."""
     if device == "metal":
         _require_macos()
     try:
@@ -521,6 +665,9 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
         raise UmamiError(str(e)) from e
     if precision == "mixed" and device not in GPU_DEVICES:
         raise UmamiError(f"precision = {precision} needs device = cuda, cuda_provider or metal")
+    if single and (device not in SINGLE_DEVICES or interpreter):
+        raise UmamiError(f"a single library is built for devices {', '.join(SINGLE_DEVICES)} (straight-line code), "
+                         f"not {device}{' with the interpreter' if interpreter else ''}")
     fmad = (precision == "mixed" and device != "metal") if fmad is None else fmad
     if fmad and precision != "mixed":
         raise UmamiError("fmad = True is not the CPU's bits: precision = mixed only")
@@ -549,6 +696,13 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
         sub = dir / "programs" / f"{k:04d}"
         sub.mkdir(parents=True, exist_ok=True)
         l = programs[(lib.process, lib.colour)][0]
+        if single:
+            objects = build_single_program(sub, k, lib, uir.optimize(l) if optimize_programs else l, provider,
+                                           exported_count, parameters, cc=cc, cflags=cflags, device=device,
+                                           precision=precision)
+            if not quiet:
+                print(f"program {k} of {len(libraries)}: {lib.process} {lib.colour} {list(lib.permutation)}", flush=True)
+            return objects
         so = build_umami_library(sub, lib, uir.optimize(l) if optimize_programs else l, provider, exported_count, parameters,
                                  cc=cc, cflags=cflags, interpreter=interpreter, device=device, cuda_arch=cuda_arch, nvcc=nvcc,
                                  nvflags=nvflags, gpu_memory=gpu_memory, gpu_slots=gpu_slots, precision=precision, fmad=fmad,
@@ -570,9 +724,21 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
         "gpu_slots": gpu_slots if device == "cuda" else None, "gpu_memory": gpu_memory if device in GPU_DEVICES else None,
         "artifact_id": d["artifact_id"], "export": export_path, "metadata": os.path.abspath(metadata),
         "particle_count": provider["particle_count"],
-        "libraries": [library_entry(k, lib, os.path.relpath(so, dir)) for k, (lib, so) in enumerate(zip(libraries, sos))],
-        "channels": [{"flavor_libraries": fl, "libraries": sorted(set(fl))} for fl in channels],
     }
+    if single:
+        so = link_single_library(dir, [o for objects in sos for o in objects], channels, provider, len(libraries), cc=cc,
+                                 cflags=cflags, device=device)
+        table.update({
+            "single": True,
+            "libraries": [{"index": 0, "path": os.path.relpath(so, dir)}],
+            "programs": [library_entry(k, lib, f"programs/{k:04d}") for k, lib in enumerate(libraries)],
+            "channels": [{"flavor_libraries": [0] * len(fl), "libraries": [0], "flavor_programs": fl} for fl in channels],
+        })
+    else:
+        table.update({
+            "libraries": [library_entry(k, lib, os.path.relpath(so, dir)) for k, (lib, so) in enumerate(zip(libraries, sos))],
+            "channels": [{"flavor_libraries": fl, "libraries": sorted(set(fl))} for fl in channels],
+        })
     path = dir / "umami_pac.json"
     path.write_text(json.dumps(table, indent=2))
     return str(path)
@@ -594,6 +760,9 @@ def main(argv=None) -> int:
                     help="print the build's name for --device and --precision (a folder name: simd-avx512-split, "
                          "cuda-mixed, ...) and exit; EXPORT, METADATA and DIR are then not needed")
     ap.add_argument("--interpreter", action="store_true", help="the UIR interpreter's data instead of straight-line C")
+    ap.add_argument("--single", action="store_true",
+                    help="one library for the provider (libumami.so, every channel and flavour: the stock library's "
+                         "interface); devices cpu, cpu-jit and the SIMD devices")
     ap.add_argument("--imported", action="store_true", help="the programs as imported (not optimized)")
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--jobs", type=int, help="libraries built at a time (default: the CPUs)")
@@ -623,7 +792,7 @@ def main(argv=None) -> int:
         path = umami_libraries(a.export, a.metadata, a.dir, device=a.device, precision=a.precision, interpreter=a.interpreter,
                                optimize_programs=not a.imported, quiet=a.quiet, jobs=a.jobs, cc=a.cc, cflags=a.cflags,
                                nvcc=a.nvcc, cuda_arch=a.cuda_arch, nvflags=a.nvflags, gpu_slots=a.gpu_slots,
-                               gpu_memory=a.gpu_memory, fmad=a.fmad)
+                               gpu_memory=a.gpu_memory, fmad=a.fmad, single=a.single)
     except (UmamiError, uir.ExportError, uir.InvalidLowered, uir.EncodeError, codegen.CompileError, kernels.KernelCError,
             kernels.MirError, OSError) as e:
         print(f"python -m pacrunner.umami: {e}", file=sys.stderr)

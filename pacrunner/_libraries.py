@@ -66,6 +66,8 @@ class Provider:
 
     stock          True for pyAmpliCol's stock library (one library for every channel and flavour,
                    called with the flavour itself), False for PacRunner's build
+    single         True for PacRunner's single library (umami_libraries(..., single=True): one library for
+                   every channel and flavour, called with the flavour itself, as the stock one)
     folder         the folder (the stock library's folder)
     output         the MadGraph7 output it lies in (OUTPUT/lib/pacrunner[-device]/<name>), else None
     name           the folder's name (in an output: the stock library's, lib/libamplicol_<name>.so)
@@ -93,8 +95,9 @@ class Provider:
         self.output = _env.mg7_output_of(self.artifact)
         self.name = self.folder.name
         self.stock = False
+        self.single = bool(self.table.get("single"))
         self._load_with = ""          # load_matrix_element's second argument (PacRunner's libraries read no card)
-        self._remap = None            # a channel's flavour remap (None: every flavour to 0)
+        self._remap = None            # a channel's flavour remap (None: every flavour to 0; a single library: itself)
         self._apis = {}      # id(context) -> [MatrixElementApi]
         self._subprocess = None
 
@@ -115,6 +118,7 @@ class Provider:
         self.output = _env.mg7_output_of(self.folder)
         self.name = name or library.stem
         self.stock = True
+        self.single = False
         self._load_with = os.fspath(self.artifact)   # the stock library reads the artifact's model
         self._remap = remap
         self._apis = {}
@@ -124,8 +128,8 @@ class Provider:
     def __repr__(self):
         if self.stock:
             return f"<{type(self).__name__} stock {self.folder / self.table['libraries'][0]['path']} ({self.channels} channels)>"
-        return (f"<{type(self).__name__} {self.folder} ({self.device}, {self.precision}: {self.library_count} libraries, "
-                f"{self.channels} channels)>")
+        what = "a single library" if self.single else f"{self.library_count} libraries"
+        return f"<{type(self).__name__} {self.folder} ({self.device}, {self.precision}: {what}, {self.channels} channels)>"
 
     # ---- the layout
 
@@ -152,7 +156,10 @@ class Provider:
         ch = self._channel(channel)
         libs = ch["libraries"]
         n = len(ch["flavor_libraries"])
-        remap = [0] * n if not self.stock else (self._remap[channel] if self._remap is not None else list(range(n)))
+        if self.stock or self.single:   # one library for every flavour: called with the flavour itself
+            remap = self._remap[channel] if self._remap is not None else list(range(n))
+        else:
+            remap = [0] * n
         return {"flavor_remap": remap,
                 "flavor_diff_xs_indices": [libs.index(k) for k in ch["flavor_libraries"]]}
 
@@ -207,7 +214,7 @@ class Provider:
         tables = self.flavor_arguments(channel)
         if len(mes) == 1:
             # one library: no split (its gathers and merges cost as much as a fast matrix element)
-            if not self.stock:
+            if not (self.stock or self.single):
                 args[flavour] = fb.gather_int(args[flavour], ms.Value(tables["flavor_remap"]))   # every flavour: 0
             for j, value in enumerate(mes[0].build_function(fb, args).values()):
                 fb.output(j, value)

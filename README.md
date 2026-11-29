@@ -301,6 +301,98 @@ print(provider_gpu.run().cross_section)    # should print about 94.4 (pb, ± 0.2
 The leading-colour cross section is larger than the full-colour one (about 94.4 against 75.5 pb for
 this process): the colour approximation, not a GPU difference.
 
+## In place of pyAmpliCol's library
+
+PacRunner can also stand in for pyAmpliCol's own UMAMI library, with no change to pyAmpliCol or
+MadGraph7: `generate_events` then runs PacRunner's code as if it were pyAmpliCol's.
+
+```sh
+python -m pacrunner --replace-lib processes/zgg                  # every [amplicol] subprocess of the output
+cd processes/zgg && ./bin/generate_events -f                     # builds and runs PacRunner's library
+python -m pacrunner --restore-lib processes/zgg                  # pyAmpliCol's library back
+```
+
+or from Python:
+
+```python
+import pacrunner
+
+pacrunner.replace_lib("processes/zgg")   # device=None, precision=None, param_card=None,
+                                         # parameters=None ({name: value}), force=False
+pacrunner.restore_lib("processes/zgg")
+```
+
+The path is an mg7 output (every `[amplicol]` subprocess of it) or a single artifact
+(`processes/zgg/SubProcesses/A1_uux_zgg/lc`, or one from `pyamplicol generate`). Both return one summary
+per artifact (what was built, and the stale library copies deleted); `python -m pacrunner --help` lists the
+command line's options.
+
+For each provider of the artifact, `replace_lib` builds a *single library*: every program of the provider in
+one `libumami.so`, with the stock library's interface (every channel and flavour, chosen per event). It
+identifies itself as the stock library does (a CPU provider, the provider's particles, helicities, colours
+and masses), and MadGraph7 calls it with batches of mixed flavours, as it calls the stock one: when a
+batch is all one program's, the call goes to that program as it is; otherwise the library groups the
+events by program, calls each program on its own, and puts the outputs back in the events' order. In an
+mg7 output the programs are exported with MadGraph7's own pyAmpliCol (`pyamplicol/install` of its
+checkout), once the output's `check-pyamplicol` accepts it, as for the stock library. Then `replace_lib`
+puts the library where the stock one is built:
+
+- the artifact's stock UMAMI bundle (`API/umami`) is kept whole in `API/umami.stock`;
+- `API/umami` keeps its `metadata.json`, and its new `Makefile` copies PacRunner's library (in
+  `API/umami/pacrunner/<provider>`) to wherever MadGraph7's build expects the stock one;
+- the copies of the stock library that MadGraph7 would reuse are deleted, so the next `generate_events`
+  copies PacRunner's library in.
+
+`restore_lib` moves `API/umami.stock` back and deletes PacRunner's copies, so the next run rebuilds the
+stock library.
+
+Notes:
+
+- Devices: `cpu`, `cpu-jit` and the SIMD devices, f64 or split. The default is the fastest CPU build:
+  `simd` (this machine's SIMD device) in split precision, or `cpu` on a machine with none. A precision
+  not given is `split` on a SIMD device and `f64` on `cpu` and `cpu-jit`. The GPU devices run through
+  `Provider.run` (above).
+- `simd` is the building machine's best instruction set (`simd-avx512` where the CPU has AVX-512). The
+  library runs only on CPUs with that instruction set: elsewhere it refuses to load and MadGraph7 stops.
+  Replace the library on the machines that run the events, or name the device (`--device simd-avx2`).
+- Running `replace_lib` again (another device, `--force`) keeps the stock bundle saved the first time.
+  If the artifact is generated again, so that `API/umami` is a stock bundle once more, the next
+  `replace_lib` saves the new one.
+- The library is built at the model parameters of the output's `Cards/param_card.dat` (`--param-card`
+  for another card; outside an output, the artifact's defaults) and refuses other values. After you
+  change the param card, run `--replace-lib` again.
+- The results are the per-program libraries' bit for bit, and so the stock library's. The one exception
+  is the helicity sum (a call with neither a helicity index nor a drawn helicity), which agrees with the
+  stock library's to about 2e-16. On gg > ggg and pp > jjj (full colour, seed 7), the runs give the
+  same events (flavours, colours and helicities) as the stock runs, with cross sections equal to about
+  1e-12.
+- MadGraph7's ratio library (`lib/libamplicol_<name>_<provider>_ratio.so`, for the full-colour ratio pass)
+  stays pyAmpliCol's.
+- An event's helicity is drawn from its own random number, so the events are the stock library's
+  however the batch is grouped. The per-program route (`Provider.run`) differs there: MadSpace splits each
+  batch by flavour, which reassigns the random numbers, so a multi-flavour process (p p > j j j) draws
+  other helicities, with the same momenta, flavours and weights.
+- `umami_libraries(..., single=True)` (`python -m pacrunner.umami ... --single`) and
+  `Artifact.compile(..., single=True)` build a single library on its own; `Provider` runs it like any
+  other build.
+
+**Speed and size**: against the per-program libraries (`Provider.run`) on the five benchmark processes
+(100k events, the fastest of 3 runs), the single library's wall clock is the same or up to 7% shorter:
+for multi-flavour processes MadSpace no longer splits and merges the batches, which saves more than the
+library's own grouping costs (0.1–0.3 µs per point). It is also smaller than the per-program libraries
+together, which repeat the UMAMI layer in every program:
+
+| Process | Programs | Wall, `cpu` (s): stock / per-program / single | Wall, `simd-split-avx512` (s) | Size, `cpu` (MB): per-program / single |
+| --- | ---: | ---: | ---: | ---: |
+| `p p > z j j` | 156 | 39.5 / 6.83 / 6.79 | 5.74 / 5.48 | 11.2 / 6.5 |
+| `p p > j j j` | 53 | 34.9 / 14.4 / 14.4 | 13.9 / 13.7 | 2.9 / 1.4 |
+| `g g > t t~ g g` | 12 | 44.8 / 25.1 / 25.1 | 15.4 / 15.4 | 1.6 / 1.3 |
+| `u u~ > z g g g g` | 1 | 95.7 / 44.5 / 45.3 | 16.7 / 16.5 | 0.17 / 0.17 |
+
+Ryzen 9 9900X, 24 threads, pacrunner c28c567, MadGraph7 2079d93; the M4 (`simd-neon`) shows the same, up
+to 7% shorter (`p p > z j j`). The scripts: `bench/` (the `single-<device>` variants). pyAmpliCol's stock
+library is about 50 MB.
+
 ## Benchmarks
 
 The scripts that measure these are in [`bench/`](https://github.com/shahriariravanian/pacrunner/blob/main/bench/README.md): `bench/bench_full.sh` (every CPU, SIMD

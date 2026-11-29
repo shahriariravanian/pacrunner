@@ -43,10 +43,10 @@ export PYTHONPATH=${SYMJIT:+$SYMJIT:}$PAC
 { date; uname -srm; (lscpu 2>/dev/null | grep 'Model name' || sysctl -n machdep.cpu.brand_string) | sed 's/  */ /g'
   command -v nvidia-smi > /dev/null && nvidia-smi --query-gpu=name,driver_version --format=csv,noheader || true
   command -v nvcc > /dev/null && nvcc --version | tail -1 || true
-  echo "MadGraph7 $(git -C "$MG7" log --oneline -1)"; echo "pacrunner $COMMIT"
-  echo "symjit $("$PY" -c 'import symjit, os; print(getattr(symjit, "__version__", ""), os.path.dirname(symjit.__file__))')" \
-       "$( [ -n "$SYMJIT" ] && git -C "$SYMJIT" log --oneline -1 2>/dev/null || true)"
-} > "$L/machine.txt" 2>&1
+  echo "MadGraph7 $(git -C "$MG7" log -1 --format=%h 2>/dev/null || echo '(not a git checkout)')"; echo "pacrunner $COMMIT"
+  echo "symjit $("$PY" -c 'from importlib.metadata import version; print(version("symjit"))' 2>/dev/null)" \
+       "$( [ -n "$SYMJIT" ] && git -C "$SYMJIT" log -1 --format=%h 2>/dev/null || true)"
+} > "$L/machine.txt" 2>&1   # no host name, user, or paths: machine.txt and the summary are meant to be shared
 "$PY" "$HERE/bench.py" --suite "$SUITE" --bench "$BENCH" --logs "$L" --runpy "$RUNPY" --python "$PY" --pacrunner "$PAC" \
   ${REPEATS:+--repeats $REPEATS} "$@" 2>&1 | tee "$L/bench.out"
 "$PY" "$HERE/summary.py" "$L" > "$L/summary.txt" 2>&1

@@ -124,7 +124,9 @@ typedef struct {
 #include "umami_finish.h"
 #include "umami_program.h"
 
+#ifndef PAC_EXPORT   /* umami_program_single.c: the program's own names, hidden (the dispatcher exports) */
 #define PAC_EXPORT __attribute__((visibility("default")))
+#endif
 
 typedef struct {
     double *arena;    /* run()'s scratch, RUNNER_ARENA_SIZE (CPU) */
@@ -381,9 +383,9 @@ static bool report_error(Instance *instance) {
 }
 #endif
 
-PAC_EXPORT UmamiStatus umami_set_parameter(UmamiHandle handle, char const *name,
-                                           double real, double imaginary) {
-    if (handle == NULL || name == NULL) return UMAMI_ERROR;
+/* umami_set_parameter's check, without an instance (the parameters are the program's constants) */
+static UmamiStatus check_parameter(char const *name, double real, double imaginary) {
+    if (name == NULL) return UMAMI_ERROR;
     PacParameter const *p = find_parameter(name);
     if (p == NULL) return UMAMI_ERROR_UNKNOWN_PARAMETER;
     if (close_to(real, p->real) && close_to(imaginary, p->imaginary)) return UMAMI_SUCCESS;
@@ -393,14 +395,26 @@ PAC_EXPORT UmamiStatus umami_set_parameter(UmamiHandle handle, char const *name,
     return UMAMI_ERROR;
 }
 
-PAC_EXPORT UmamiStatus umami_get_parameter(UmamiHandle handle, char const *name,
-                                           double *real, double *imaginary) {
-    if (handle == NULL || name == NULL || real == NULL) return UMAMI_ERROR;
+/* umami_get_parameter, without an instance */
+static UmamiStatus lookup_parameter(char const *name, double *real, double *imaginary) {
+    if (name == NULL || real == NULL) return UMAMI_ERROR;
     PacParameter const *p = find_parameter(name);
     if (p == NULL) return UMAMI_ERROR_UNKNOWN_PARAMETER;
     *real = p->real;
     if (imaginary != NULL) *imaginary = p->imaginary;
     return UMAMI_SUCCESS;
+}
+
+PAC_EXPORT UmamiStatus umami_set_parameter(UmamiHandle handle, char const *name,
+                                           double real, double imaginary) {
+    if (handle == NULL) return UMAMI_ERROR;
+    return check_parameter(name, real, imaginary);
+}
+
+PAC_EXPORT UmamiStatus umami_get_parameter(UmamiHandle handle, char const *name,
+                                           double *real, double *imaginary) {
+    if (handle == NULL) return UMAMI_ERROR;
+    return lookup_parameter(name, real, imaginary);
 }
 
 PAC_EXPORT UmamiStatus umami_matrix_element(UmamiHandle handle, size_t count, size_t stride, size_t offset,
