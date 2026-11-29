@@ -174,6 +174,7 @@ def prepare_single(name, v, L):
             dt, rc = run(["make", "-s", "-C", os.path.dirname(sub)], out, log + ".make", env0)
             t += dt
     print(f"  prepare {v}: {t:.1f} s" + ("" if rc == 0 else f" FAILED ({rc}; {log})"), flush=True)
+    return rc
 
 
 def one(name, v, key, timer, L):
@@ -219,16 +220,22 @@ for name in a.names.split(","):
     if any(VARIANTS[v][3] for v in here):
         gpu_copy(name)
     if not a.skip_prepare:
+        failed = []
         for v in here:
             if v == "stock":
                 continue
             if v in SINGLE:
-                prepare_single(name, v, L)
-                continue
-            device, precision = VARIANTS[v][:2]
-            t, rc = run(DRV + ["prepare", output(name, v), "--device", device, "--precision", precision, "--python", a.python],
-                        output(name, v), os.path.join(L, f"prepare-{v}.log"), env0)
-            print(f"  prepare {v}: {t:.1f} s" + ("" if rc == 0 else f" FAILED ({rc})"), flush=True)
+                rc = prepare_single(name, v, L)
+            else:
+                device, precision = VARIANTS[v][:2]
+                t, rc = run(DRV + ["prepare", output(name, v), "--device", device, "--precision", precision,
+                                   "--python", a.python], output(name, v), os.path.join(L, f"prepare-{v}.log"), env0)
+                print(f"  prepare {v}: {t:.1f} s" + ("" if rc == 0 else f" FAILED ({rc})"), flush=True)
+            if rc != 0:
+                failed.append(v)
+        if failed:   # not timed: a single variant would time the stock libraries in its place
+            print(f"  not timed (prepare failed): {', '.join(failed)}", flush=True)
+            here = [v for v in here if v not in failed]
     for r in range(1, a.repeats + 1):
         for v in here:
             one(name, v, f"wall-{v}-{r}", False, L)
