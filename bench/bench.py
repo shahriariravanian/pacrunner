@@ -106,7 +106,19 @@ if unknown:
 variants = [v for v in wanted if have(VARIANTS[v][2])]
 skipped = [v for v in wanted if v not in variants]
 build = {v: _env.library_name(*VARIANTS[v][:2]) for v in variants if v != "stock"}   # run --device <build>
-print(f"{time.strftime('%Y-%m-%d %H:%M')} | {os.uname().nodename} ({platform.machine()}) | suite {a.suite} | "
+
+
+def show(path):
+    """a path as printed into bench.out (which may be shared): relative to $BENCH or $LOGS, else ~-relative"""
+    for root, name in ((a.logs, "$LOGS"), (a.bench, "$BENCH")):
+        r = os.path.abspath(root)
+        if path == r or path.startswith(r + os.sep):
+            return name + path[len(r):]
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path.startswith(home + os.sep) else path
+
+
+print(f"{time.strftime('%Y-%m-%d %H:%M')} | {platform.machine()} | suite {a.suite} | "
       f"variants {', '.join(variants)}" + (f" | not on this machine: {', '.join(skipped)}" if skipped else ""), flush=True)
 if a.list:
     sys.exit()
@@ -147,7 +159,7 @@ def gpu_copy(name):
     card = os.path.join(dst, "Cards", "run_card.toml")
     text = re.sub(r"^device = .*$", 'device = ["cuda"]', open(card).read(), flags=re.M)
     open(card, "w").write(text)
-    print(f"  made {dst}", flush=True)
+    print(f"  made {show(dst)}", flush=True)
     return dst
 
 
@@ -157,7 +169,7 @@ def single_copy(name, v):
     if not os.path.isdir(dst):
         shutil.copytree(src, dst, symlinks=True, ignore=lambda d, names: [
             n for n in names if (d == src and n == "Events") or (os.path.basename(d) == "lib" and n.startswith("pacrunner"))])
-        print(f"  made {dst}", flush=True)
+        print(f"  made {show(dst)}", flush=True)
     return dst
 
 
@@ -173,7 +185,7 @@ def prepare_single(name, v, L):
         if rc == 0:
             dt, rc = run(["make", "-s", "-C", os.path.dirname(sub)], out, log + ".make", env0)
             t += dt
-    print(f"  prepare {v}: {t:.1f} s" + ("" if rc == 0 else f" FAILED ({rc}; {log})"), flush=True)
+    print(f"  prepare {v}: {t:.1f} s" + ("" if rc == 0 else f" FAILED ({rc}; {show(log)})"), flush=True)
     return rc
 
 
@@ -190,7 +202,7 @@ def one(name, v, key, timer, L):
         cmd = DRV + ["run", ".", "--device", build[v], "-f"]
     wall, rc = run(cmd, out, os.path.join(L, f"{key}.log"), env)
     if rc != 0:
-        print(f"  {key}: FAILED ({rc}; {os.path.join(L, key + '.log')})", flush=True)
+        print(f"  {key}: FAILED ({rc}; {show(os.path.join(L, key + '.log'))})", flush=True)
         return
     open(os.path.join(L, f"{key}.wall"), "w").write(f"{wall:.2f}\n")
     open(os.path.join(L, f"{key}.dir"), "w").write(latest_run(out) + "\n")
@@ -205,14 +217,14 @@ def points(name, v, L):
                      "--events", "64000", "--repeats", "5", "--no-stock"], output(name, v),
                     os.path.join(L, f"points-{v}.log"), env)
         last = open(os.path.join(L, f"points-{v}.log")).read().strip().splitlines()[-1:] or [""]
-        print(f"  points-{v}: " + (last[0] if rc == 0 else f"FAILED ({rc}; {os.path.join(L, f'points-{v}.log')})"), flush=True)
+        print(f"  points-{v}: " + (last[0] if rc == 0 else f"FAILED ({rc}; {show(os.path.join(L, f'points-{v}.log'))})"), flush=True)
 
 
 for name in a.names.split(","):
     L = os.path.join(a.logs, name)
     os.makedirs(L, exist_ok=True)
     if not os.path.isdir(os.path.join(a.bench, name)):
-        print(f"== {name}: no output in {a.bench}", flush=True)
+        print(f"== {name}: no output in $BENCH", flush=True)
         continue
     here = [v for v in variants if not VARIANTS[v][3] or lc(os.path.join(a.bench, name))]
     print(f"== {name}" + ("" if here == variants else f" (full colour: no {', '.join(v for v in variants if v not in here)})"),
