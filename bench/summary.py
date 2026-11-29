@@ -55,22 +55,29 @@ for name in sorted(os.listdir(L)):
         folder = open(dirf).read().strip() if os.path.exists(dirf) else ""
         if not walls or not folder:
             continue
-        p = json.load(open(os.path.join(folder, "info.json")))["process"]
-        sigma, err = float(p["mean"]), float(p["error"])
-        ev = np.load(os.path.join(folder, "events.npy"))
+        info, evf = os.path.join(folder, "info.json"), os.path.join(folder, "events.npy")
+        if os.path.exists(info):
+            p = json.load(open(info))["process"]
+            sigma, err = float(p["mean"]), float(p["error"])
+        else:   # the run's folder removed (e.g. a single variant's copy, to save disk): wall and ME only
+            sigma = err = None
+        ev = np.load(evf) if os.path.exists(evf) else None
         ref[v] = (min(walls), sigma, ev)
         sw, ss, sev = ref.get("stock", (None, None, None))
         cw, _, cev = ref.get("cpu", (None, None, None))
-        tags = []
-        if v != "stock" and sev is not None:
+        tags = [] if ev is not None else ["(run folder removed)"]
+        if ev is None:
+            pass
+        elif v != "stock" and sev is not None:
             tags.append("= stock" if same(ev, sev) else "≠ stock")
-        if v not in ("stock", "cpu") and cev is not None:
+        if ev is not None and v not in ("stock", "cpu") and cev is not None:
             tags.append("= cpu" if same(ev, cev) else "≠ cpu")
         base = v[len("single-"):] if v.startswith("single-") else None
-        if base not in (None, "cpu") and base in ref:
+        if ev is not None and base not in (None, "cpu") and base in ref and ref[base][2] is not None:
             tags.append(f"= {base}" if same(ev, ref[base][2]) else f"≠ {base}")
         xs = f"{sw / min(walls):6.2f}x" if sw else ""
         xc = f"{cw / min(walls):5.2f}x" if cw and v != "stock" else ""
-        rel = "" if v == "stock" or not ss else f"{sigma / ss - 1:+.1e}"
+        rel = "" if v == "stock" or not ss or sigma is None else f"{sigma / ss - 1:+.1e}"
+        sig = f"{sigma:14.6g} ± {err:<6.3g}" if sigma is not None else f"{'':22}"
         print(f"  {v:18} {min(walls):8.2f}s {statistics.median(walls):7.2f}s {xs:>7} {xc:>6} {me(d, v):>9}"
-              f" {sigma:14.6g} ± {err:<6.3g} {rel:>11}  {', '.join(tags)}")
+              f" {sig} {rel:>11}  {', '.join(tags)}")
