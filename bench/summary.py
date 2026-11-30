@@ -14,7 +14,8 @@ import numpy as np
 
 L = sys.argv[1]
 ORDER = ["stock", "cpu", "cpu-jit", "simd-avx2", "simd-neon", "simd-split-avx2", "simd-split-neon", "simd-avx512",
-         "simd-split-avx512", "cuda-f64", "cuda-mixed", "metal-mixed", "cuda-full-f64", "cuda-full-mixed"]
+         "simd-split-avx512", "cuda-f64", "cuda-mixed", "metal-mixed", "cuda-straight-f64", "cuda-straight-mixed",
+         "metal-straight-mixed", "cuda-full-f64", "cuda-full-mixed"]
 ORDER = [w for v in ORDER for w in (v, f"single-{v}")]   # each single library after its per-program variant
 
 

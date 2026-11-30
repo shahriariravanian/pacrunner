@@ -112,10 +112,17 @@ def check_interpretable(prog: Lowered, e: Encoded) -> None:
         raise CompileError(f"{prog.process} {prog.colour}: " + "; ".join(bad))
 
 
-def compile_vm_head(w: CodeWriter, prog: Lowered) -> None:
-    """the interpreter's sources beside runner.c, and runner.c's head"""
+def compile_vm_head(w: CodeWriter, prog: Lowered, straight_rows: bool = False) -> None:
+    """the interpreter's sources beside runner.c, and runner.c's head (straight_rows: UIR_STRAIGHT, and
+    uirstraight.c beside it)"""
     w.copy_home(*VM_SOURCES)
-    w.emit(f"/* {prog.process} {prog.colour} on the UIR interpreter (uirvm.c), compiled by PacRunner's compile */")
+    if straight_rows:
+        w.copy_home("uirstraight.c")
+        w.emit(f"/* {prog.process} {prog.colour}: the UIR interpreter's program with its rows as straight-line code "
+               "(uirstraight.c), compiled by PacRunner's compile */")
+        w.emit("#define UIR_STRAIGHT 1")
+    else:
+        w.emit(f"/* {prog.process} {prog.colour} on the UIR interpreter (uirvm.c), compiled by PacRunner's compile */")
     w.emit("#include <stdlib.h>")
     w.emit('#include "uirvm.c"')
     w.emit("#ifdef __CUDACC__")
@@ -216,7 +223,9 @@ def compile_vm_run(w: CodeWriter, prog: Lowered, b: ArenaIndex) -> None:
     w.emit("#endif")
 
 
-def compile_interpreter(path, prog: Lowered, examples: Optional[Examples] = None):
+def compile_interpreter(path, prog: Lowered, examples: Optional[Examples] = None, straight_rows: bool = False):
+    """the interpreter's folder; `straight_rows` (branch ics27: the cuda-straight devices): the same
+    program and entries, but uir_rows runs the rows as straight-line code (compile_straight.py)"""
     validate(prog)
     b = ArenaIndex.of(prog)
     if examples is not None:
@@ -225,10 +234,16 @@ def compile_interpreter(path, prog: Lowered, examples: Optional[Examples] = None
     check_interpretable(prog, e)
     w = CodeWriter(path)
     try:
-        compile_vm_head(w, prog)
+        compile_vm_head(w, prog, straight_rows)
         compile_vm_tables(w, prog, e)
         compile_vm_program(w, prog, e)
         compile_vm_stubs(w, prog)
+        if straight_rows:
+            from .compile_straight import straight_rows as rows_c
+            w.emit('#include "uirstraight.c"')
+            w.newline()
+            w.emit_lines(rows_c(prog))
+            w.newline()
         compile_vm_run(w, prog, b)
     finally:
         w.close()

@@ -74,6 +74,23 @@ class MakeTest(unittest.TestCase):
                     self.assertEqual(r.returncode, 0, f"program {k} {variant}:\n{r.stdout}{r.stderr}")
                     self.assertIn("worst 0)", r.stdout, f"program {k} {variant}: not bit for bit RustiCol's")
 
+    def test_straight_rows(self):
+        """the interpreter's folder with straight-line rows (devices cuda-straight, metal-straight): bit for bit
+        RustiCol's on the CPU, imported and optimized, every program of the fixture with references"""
+        export = FIXTURE_EXPORTS / "pp_3j.json"
+        ls, refs = uir.load_recurrence_export(export), uir.recurrence_references(export)
+        with tempfile.TemporaryDirectory() as work:
+            for k in [k for k, r in enumerate(refs) if r is not None]:
+                for optimized in (False, True):
+                    prog = uir.optimize(ls[k]) if optimized else ls[k]
+                    out = Path(work) / f"{k}-{optimized}"
+                    codegen.compile(out, prog, examples=codegen.Examples.of(ls[k], refs[k]), interpreter=True,
+                                    straight_rows=True)
+                    self.assertIn("#define UIR_STRAIGHT", (out / "runner.c").read_text())
+                    r = subprocess.run(["make", "-s", "test", "CFLAGS=-O1"], cwd=out, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, f"program {k}:\n{r.stdout}{r.stderr}")
+                    self.assertIn("worst 0)", r.stdout, f"program {k} (optimized {optimized}): not bit for bit RustiCol's")
+
 
 class Units(unittest.TestCase):
     def test_describe(self):
