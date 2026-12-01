@@ -9,6 +9,16 @@
  * in the same order, so the values are the interpreter's bit for bit. Kernel rows stay interpreted
  * (run_kernel on the row's word in the table): their stubs are the interpreter's. */
 
+/* the leaf and inner functions of a hierarchical kernel (PACRUNNER_HIERARCHICAL): kept out of line,
+ * so the compiler sees functions of at most `leaf_rows` rows instead of one of every row */
+#if defined(__CUDACC__)
+#define UIR_NOINLINE __noinline__
+#elif defined(__GNUC__)
+#define UIR_NOINLINE __attribute__((noinline))
+#else
+#define UIR_NOINLINE
+#endif
+
 /* a vertex row of opcode `op` (l nl components, r nr, writes n): l0, r0, d0 the plane starts, uf, vf
  * the operands' forms (three_vector), t its coupling scale, x its factor; vertex_row's sum */
 PAC_FN static UIR_INLINE void s_vertex(const uir_program *g, const uir_arena *a, acc_cplx *acc, uint32_t op, int nl,

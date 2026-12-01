@@ -8,10 +8,12 @@ Skipped without symjit >= 2.29 (the kernels' MIR); the builds also without cc an
     python -m unittest discover -s test/python -p test_codegen.py
 """
 
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from goldens import FIXTURE_EXPORTS, golden_sets
@@ -81,15 +83,36 @@ class MakeTest(unittest.TestCase):
         ls, refs = uir.load_recurrence_export(export), uir.recurrence_references(export)
         with tempfile.TemporaryDirectory() as work:
             for k in [k for k, r in enumerate(refs) if r is not None]:
-                for optimized in (False, True):
+                for (optimized, leaf_rows) in ((False, 0), (True, 0), (True, 3), (True, 100)):
                     prog = uir.optimize(ls[k]) if optimized else ls[k]
-                    out = Path(work) / f"{k}-{optimized}"
-                    codegen.compile(out, prog, examples=codegen.Examples.of(ls[k], refs[k]), interpreter=True,
-                                    straight_rows=True)
-                    self.assertIn("#define UIR_STRAIGHT", (out / "runner.c").read_text())
+                    out = Path(work) / f"{k}-{optimized}-{leaf_rows}"
+                    with mock.patch.dict(os.environ, {"PACRUNNER_HIERARCHICAL": str(leaf_rows)}):
+                        codegen.compile(out, prog, examples=codegen.Examples.of(ls[k], refs[k]), interpreter=True,
+                                        straight_rows=True)
+                    source = (out / "runner.c").read_text()
+                    self.assertIn("#define UIR_STRAIGHT", source)
+                    self.assertEqual("uir_straight_0_0(" in source, leaf_rows > 0)
                     r = subprocess.run(["make", "-s", "test", "CFLAGS=-O1"], cwd=out, capture_output=True, text=True)
                     self.assertEqual(r.returncode, 0, f"program {k}:\n{r.stdout}{r.stderr}")
-                    self.assertIn("worst 0)", r.stdout, f"program {k} (optimized {optimized}): not bit for bit RustiCol's")
+                    self.assertIn("worst 0)", r.stdout,
+                                  f"program {k} (optimized {optimized}, leaf_rows {leaf_rows}): not bit for bit RustiCol's")
+
+    def test_hierarchical_leaves(self):
+        """the leaves of a hierarchical kernel (PACRUNNER_HIERARCHICAL): every row once, in order, at most
+        `leaf_rows` per leaf, no cut in a vertex sum"""
+        from pacrunner.codegen.compile_straight import leaves, row_calls
+        l = uir.optimize(uir.load_recurrence_export(FIXTURE_EXPORTS / "pp_3j.json")[0])
+        rows = row_calls(l)
+        with self.assertRaises(codegen.CompileError):     # its longest vertex sum is 3 rows
+            leaves(rows, 2)
+        for leaf_rows in (3, 5, 17, 100, 10 ** 6):
+            runs = leaves(rows, leaf_rows)
+            self.assertEqual([x for run in runs for x in run], [lines for (lines, _) in rows])
+            self.assertTrue(all(1 <= len(run) <= leaf_rows for run in runs))
+            k = 0
+            for run in runs:
+                k += len(run)
+                self.assertFalse(rows[k - 1][1], f"leaf_rows {leaf_rows}: a cut in an open vertex sum after row {k - 1}")
 
 
 class Units(unittest.TestCase):
