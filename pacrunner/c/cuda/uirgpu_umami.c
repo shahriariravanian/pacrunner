@@ -75,6 +75,7 @@ int pac_gpu_umami(const double *momenta, size_t stride, size_t count, const doub
         if (random) memcpy(h_random, random, count * d);
         if (fixed) memcpy(h_fixed, fixed, count * sizeof(int));
         UIRGPU_CHECK(cudaMemsetAsync(s->status, 0, sizeof(int), stream));
+        UIRGPU_CHECK(uirgpu_stack());
         for (size_t first = 0; first < count; first += chunk) {
             size_t q = count - first < chunk ? count - first : chunk;   /* this launch's points: ld = q */
             UIRGPU_CHECK(cudaMemcpy2DAsync(region[0], q * d, h_m + first, count * d, q * d, rows_m,

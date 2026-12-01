@@ -79,6 +79,7 @@ int pac_gpu_provider(const uirgpu_call *call, size_t count, void *stream_, int *
         UIRGPU_CHECK(cudaMallocAsync((void **)&workspace, uirgpu_bytes(per_point, UIRGPU_WORK, chunk), stream));
         void *region[UIRGPU_WORK];   /* values, forms, amplitudes, planes */
         uirgpu_carve(workspace, per_point, UIRGPU_WORK, chunk, region);
+        UIRGPU_CHECK(uirgpu_stack());
         for (size_t first = 0; first < count; first += chunk) {
             size_t q = count - first < chunk ? count - first : chunk;   /* this launch's points: the arena's ld */
             UIRGPU_CHECK(cudaMemsetAsync(region[2], 0, per_point[2] * q, stream));

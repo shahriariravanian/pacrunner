@@ -92,6 +92,26 @@ static void uirgpu_carve(void *block, const size_t *per_point, int n, size_t chu
         }                                                                                          \
     } while (0)
 
+/* uirgpu_stack: the current device's per-thread stack at least UIRGPU_STACK_BYTES in a build with
+ * straight-line rows (UIR_STRAIGHT: one large function whose frame, with ptxas's out-of-line clones,
+ * can pass the runtime's default 1 KiB, e.g. sm_90 at n = 2); the interpreter's builds keep the
+ * default. The runtime reserves the stack for every resident thread (H100: 270k threads, 2.2 GB at
+ * 8 KiB), so the slot must leave room for it. */
+#ifdef UIR_STRAIGHT
+#ifndef UIRGPU_STACK_BYTES
+#define UIRGPU_STACK_BYTES ((size_t)8 << 10)
+#endif
+static cudaError_t uirgpu_stack(void)
+{
+    size_t have = 0;
+    cudaError_t e = cudaDeviceGetLimit(&have, cudaLimitStackSize);
+    if (e != cudaSuccess || have >= UIRGPU_STACK_BYTES) return e;
+    return cudaDeviceSetLimit(cudaLimitStackSize, UIRGPU_STACK_BYTES);
+}
+#else
+static cudaError_t uirgpu_stack(void) { return cudaSuccess; }
+#endif
+
 /* the entries of this build */
 #ifdef UIRGPU_PROVIDER
 #include "uirgpu_provider.c"
