@@ -15,8 +15,9 @@ them the tests skip. The GPU snippets need nvcc (and CuPy, or MadSpace's CUDA bu
 cuda_provider). Every snippet of tutorial/ must be one of SNIPPETS: a new one fails until it is.
 
 A snippet's `# should print X` is its expected output (the last line it prints): exact for the
-matrix elements. A cross section depends on the run's seed (the default run card draws one), so
-the cross-section snippets run on an output with a fixed seed and must print the stock run's cross
+matrix elements. A cross section depends on the run's seed (the default run card draws one) and on
+whether MadNIS trains (the default "auto" decides from the survey's speed), so the cross-section
+snippets run on an output with a fixed seed and VEGAS only, and must print the stock run's cross
 section of that output (device cuda: the GPU matrix elements, MadSpace on the CPU), or agree with
 it within the errors (cuda_provider: MadSpace on the GPU samples another phase space, and the snippet
 sets processes/zgg_gpu's run.device = ["cuda"] and color_accuracy = "lc": the reference is the stock
@@ -117,8 +118,8 @@ def pyamplicol_command(folder):
 
 def make_outputs(folder, color_accuracy=None):
     """processes/zgg and processes/zgg_gpu in `folder`, as the README makes them (the GPU snippet sets
-    zgg_gpu's run.device and color_accuracy itself), then both run cards' seed fixed (and zgg's
-    color_accuracy set, for a reference run); the processes folder"""
+    zgg_gpu's run.device and color_accuracy itself), then both run cards' seed fixed and MadNIS off (and
+    zgg's color_accuracy set, for a reference run); the processes folder"""
     processes = folder / "processes"
     processes.mkdir(parents=True, exist_ok=True)   # MadGraph7 creates no parent folder (README)
     commands = folder / "mg7_commands.txt"
@@ -131,6 +132,11 @@ def make_outputs(folder, color_accuracy=None):
             raise AssertionError(f"MadGraph7 made no processes/{name} (exit {r.returncode}):\n{r.stdout[-3000:]}")
         card = output / "Cards" / "run_card.toml"
         text = re.sub(r"(?m)^seed = .*$", f"seed = {SEED}", card.read_text())
+        # VEGAS only: madnis.enable = "auto" trains MadNIS when the survey is fast (MadGraph7 b6156eea0b),
+        # which the GPU matrix elements make it, and the run then samples another phase space than stock's
+        text, count = re.subn(r'(\[madnis\]\n(?:#.*\n)*enable = )"auto"', r"\1false", text)
+        if count != 1:
+            raise AssertionError(f"processes/{name}: no [madnis] enable = \"auto\" in run_card.toml")
         if name == "zgg" and color_accuracy is not None:
             text = re.sub(r'(?m)^color_accuracy = .*$', f'color_accuracy = "{color_accuracy}"', text)
         card.write_text(text)
