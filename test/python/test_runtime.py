@@ -142,6 +142,7 @@ print("CUDA", lib.precision, "ok" if ok else "DIFFERENT")
 @unittest.skipUnless(CUDA_OUTPUT, "PACRUNNER_TEST_CUDA_OUTPUT not set")
 class CudaLibrary(unittest.TestCase):
     def test_cuda_provider_runtime_is_the_stock_library(self):
+        library_folder(CUDA_OUTPUT, "pacrunner-cuda_provider")   # skips here, not in the child process
         # a process of its own: MadSpace's CUDA build (configure(cuda=True)), CuPy
         env = dict(os.environ)
         r = subprocess.run([sys.executable, "-c", CUDA_SCRIPT, CUDA_OUTPUT, os.path.dirname(__file__)],

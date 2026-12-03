@@ -273,7 +273,9 @@ print(provider_cuda.run().cross_section)    # should print about 75.3 (pb, ± 0.
 Note that passing `cuda` uses the hybrid mode with a CPU interface; therefore, it works with the
 CPU-only build of Madspace and the output's default run card. The default card draws a new random
 seed for each run (`seed = -1`), so the cross section differs from run to run within its error (about
-0.2 pb here); set `seed` in `Cards/run_card.toml` for a reproducible one.
+0.2 pb here); set `seed` in `Cards/run_card.toml` for a reproducible one. With the GPU matrix elements
+the survey is faster, so MadGraph7's default `[madnis] enable = "auto"` may train MadNIS where the stock
+run keeps VEGAS: to compare with a stock run of the same seed, also set `enable = false` under `[madnis]`.
 
 We can do an end-to-end GPU run by passing `device="cuda_full"` (or its alias `"cuda_provider"`),
 assuming Madspace is built for CUDA ([Installation](#installation), step 3). MadSpace then runs on the GPU too, which needs the run card's
