@@ -64,7 +64,10 @@ DEVICES = _env.DEVICES                        # cuda: on the GPU, a CPU provider
                                               # metal: an Apple GPU, a CPU provider, always mixed
 DEVICE_ALIASES = _env.DEVICE_ALIASES          # cuda_full: all on the GPU (MadSpace's GPU runtime)
 PRECISIONS = _env.PRECISIONS                  # a CUDA device: mixed is pacops.h's PAC_MIXED
-GPU_DEVICES = ("cuda", "cuda_provider", "metal")
+GPU_DEVICES = ("cuda", "cuda_provider", "metal", "cuda-straight", "metal-straight")
+CUDA_DEVICES = ("cuda", "cuda_provider", "cuda-straight")
+POOL_DEVICES = ("cuda", "cuda-straight")       # the CUDA builds on the slot pool (CPU providers)
+METAL_DEVICES = ("metal", "metal-straight")
 SIMD_DEVICES = tuple(_env.SIMD_DEVICES)
 CPU_JIT = _env.CPU_JIT                         # the scalar kernel of a SIMD device's application
 SO = "dylib" if sys.platform == "darwin" else "so"
@@ -275,7 +278,8 @@ def build_metal_runtime(dir, cc: Optional[str] = None) -> str:
 
 
 def build_umami_metal(dir, lib: UmamiLibrary, l: Lowered, provider: dict, exported_count: int, parameters, *,
-                      cc: Optional[str] = None, cflags: Flags = ("-O2",), runtime_dir=None) -> str:
+                      cc: Optional[str] = None, cflags: Flags = ("-O2",), runtime_dir=None,
+                      straight_rows: bool = False) -> str:
     """build_umami_library for device "metal" (macOS): compile_metal's folder (the permutation folded into
     the crossing), the UMAMI layer c/metal/umami_metal.c, linked against libpacmetal.dylib in
     `runtime_dir` (built there if missing); every symbol but the UMAMI functions hidden"""
@@ -286,7 +290,7 @@ def build_umami_metal(dir, lib: UmamiLibrary, l: Lowered, provider: dict, export
     dir = Path(dir)
     runtime_dir = Path(runtime_dir) if runtime_dir is not None else dir
     l = permuted(l, lib.permutation)   # the library reads the caller's legs
-    codegen.compile_metal(dir, l)
+    codegen.compile_metal(dir, l, straight_rows=straight_rows)
     (tables, program) = umami_program_h(lib, l, provider, exported_count, parameters)
     (dir / "umami_tables.h").write_text(tables, encoding="utf-8")
     (dir / "umami_program.h").write_text(program, encoding="utf-8")
@@ -357,14 +361,14 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
         device, precision = _env.compile_target(device, precision)
     except _env.PacRunnerError as e:
         raise UmamiError(str(e)) from e
-    if device == "metal":
+    if device in METAL_DEVICES:
         return build_umami_metal(dir, lib, l, provider, exported_count, parameters, cc=cc, cflags=cflags,
-                                 runtime_dir=runtime_dir)
+                                 runtime_dir=runtime_dir, straight_rows=device == "metal-straight")
     if device in SIMD_DEVICES or device == CPU_JIT:
         return build_umami_simd(dir, lib, l, provider, exported_count, parameters, cc=cc, cflags=cflags,
                                 device=device, precision=precision)
     fmad = precision == "mixed" if fmad is None else fmad
-    cuda = device in ("cuda", "cuda_provider")
+    cuda = device in CUDA_DEVICES
     provider_build = device == "cuda_provider"
     if precision != "f64" and not cuda:
         raise UmamiError(f"precision = {precision} needs device = cuda or cuda_provider")
@@ -380,7 +384,7 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
     dir = Path(dir)
     runtime_dir = Path(runtime_dir) if runtime_dir is not None else dir
     l = permuted(l, lib.permutation)   # the library reads the caller's legs
-    codegen.compile(dir, l, interpreter=interpreter or cuda)
+    codegen.compile(dir, l, interpreter=interpreter or cuda, straight_rows=device == "cuda-straight")
     (tables, program) = umami_program_h(lib, l, provider, exported_count, parameters)
     (dir / "umami_tables.h").write_text(tables, encoding="utf-8")
     (dir / "umami_program.h").write_text(program, encoding="utf-8")
@@ -657,18 +661,18 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
     The same code and the same bits as the per-program libraries. Devices cpu, cpu-jit and the SIMD devices
     (f64 or split), not the interpreter. umami_pac.json then lists that one library (every flavour on it,
     "single": true) and the programs ("programs"; per channel "flavor_programs")."""
-    if device == "metal":
-        _require_macos()
+    if device in METAL_DEVICES:
+        _require_macos(device)
     try:
         device, precision = _env.compile_target(device, precision)   # metal: always mixed f32/df64
     except _env.PacRunnerError as e:
         raise UmamiError(str(e)) from e
     if precision == "mixed" and device not in GPU_DEVICES:
-        raise UmamiError(f"precision = {precision} needs device = cuda, cuda_provider or metal")
+        raise UmamiError(f"precision = {precision} needs a GPU device ({', '.join(GPU_DEVICES)})")
     if single and (device not in SINGLE_DEVICES or interpreter):
         raise UmamiError(f"a single library is built for devices {', '.join(SINGLE_DEVICES)} (straight-line code), "
                          f"not {device}{' with the interpreter' if interpreter else ''}")
-    fmad = (precision == "mixed" and device != "metal") if fmad is None else fmad
+    fmad = (precision == "mixed" and device not in METAL_DEVICES) if fmad is None else fmad
     if fmad and precision != "mixed":
         raise UmamiError("fmad = True is not the CPU's bits: precision = mixed only")
     kernels.require_symjit()   # symjit >= 2.29 (the kernels' MIR), before any work
@@ -684,11 +688,11 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
     dir = Path(dir).resolve()
     dir.mkdir(parents=True, exist_ok=True)
     nvcc = nvcc or find_nvcc()
-    if device in ("cuda", "cuda_provider"):
+    if device in CUDA_DEVICES:
         if nvcc is None:
             raise UmamiError("a CUDA device needs nvcc (NVCC, the PATH or /usr/local/cuda/bin)")
-        build_cuda_runtime(dir, nvcc, cuda_arch, pool=device == "cuda")
-    if device == "metal":
+        build_cuda_runtime(dir, nvcc, cuda_arch, pool=device in POOL_DEVICES)
+    if device in METAL_DEVICES:
         build_metal_runtime(dir, cc)
 
     def build(k: int) -> str:
@@ -721,7 +725,7 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
             raise
     table = {
         "kind": "pacrunner-umami-libraries", "schema_version": 1, "device": device, "precision": precision,
-        "gpu_slots": gpu_slots if device == "cuda" else None, "gpu_memory": gpu_memory if device in GPU_DEVICES else None,
+        "gpu_slots": gpu_slots if device in POOL_DEVICES else None, "gpu_memory": gpu_memory if device in GPU_DEVICES else None,
         "artifact_id": d["artifact_id"], "export": export_path, "metadata": os.path.abspath(metadata),
         "particle_count": provider["particle_count"],
     }

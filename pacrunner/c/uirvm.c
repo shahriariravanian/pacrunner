@@ -325,8 +325,16 @@ PAC_FN static UIR_INLINE void run_reduce(const uir_program *g, const uir_arena *
     out[d] = reduce_term(out[d], amp, x == 0x3fu ? NULL : g->factors + 2 * (size_t)x, g->weights[UIR_N(w)]);
 }
 
+#ifdef UIR_STRAIGHT
+/* the rows as straight-line code (uirstraight.c; the program's runner.c defines it) */
+PAC_FN static int uir_straight_rows(const uir_program *g, const uir_arena *a, double *out);
+#endif
+
 PAC_FN int uir_rows(const uir_program *g, const uir_arena *a, double *out)
 {
+#ifdef UIR_STRAIGHT
+    return uir_straight_rows(g, a, out);
+#endif
     acc_cplx acc[UIR_MAX_COMPONENTS];   /* the fused run's sum (registers: every index is a constant where used) */
     for (uint32_t k = 0;;) {
         const uint32_t *w = g->rows + 2 * (size_t)k++;

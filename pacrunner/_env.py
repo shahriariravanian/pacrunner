@@ -25,7 +25,10 @@ SIMD_DEVICES = {"simd-avx2": 4, "simd-avx512": 8, "simd-neon": 2}
 # cpu-jit: the CPU runner made by symjit: the SIMD devices' kernel of a program (simd-avx2's on x86-64, simd-neon's on
 # aarch64) as symjit's scalar kernel, one event a call; f64, the cpu runner's bits; builds where a SIMD device does
 CPU_JIT = "cpu-jit"
-DEVICES = ("cpu", CPU_JIT, *SIMD_DEVICES, "cuda", "cuda_provider", "metal")
+# cuda-straight, metal-straight (branch ics27): cuda's and metal's builds with the program's rows as straight-line
+# code instead of the UIR interpreter's loop (compile_straight.py), the baseline the interpreter is measured against
+STRAIGHT_DEVICES = {"cuda-straight": "cuda", "metal-straight": "metal"}
+DEVICES = ("cpu", CPU_JIT, *SIMD_DEVICES, "cuda", "cuda_provider", "metal", *STRAIGHT_DEVICES)
 # cuda_full: everything on the GPU (MadSpace's GPU runtime); simd: this machine's SIMD device (simd_device)
 DEVICE_ALIASES = {"cuda_full": "cuda_provider", "simd": None}
 # f64; mixed: a GPU's f32 currents (Metal: f32/df64); split: a SIMD device's split kernels (f64 + f32)
@@ -57,9 +60,9 @@ def compile_target(device: str, precision: str = "f64") -> tuple[str, str]:
                              f"{', '.join(DEVICE_ALIASES)}, or a SIMD device with -split")
     if precision not in PRECISIONS:
         raise PacRunnerError(f"precision {precision!r}: one of {', '.join(PRECISIONS)}")
-    if name == "metal":
+    if name in ("metal", "metal-straight"):
         if sys.platform != "darwin":
-            raise PacRunnerError(f"device {device!r} is metal (an Apple GPU): macOS only")
+            raise PacRunnerError(f"device {device!r} is {name} (an Apple GPU): macOS only")
         return name, "mixed"
     if name in SIMD_DEVICES:
         if name not in simd_devices():
@@ -79,7 +82,8 @@ def compile_target(device: str, precision: str = "f64") -> tuple[str, str]:
     if precision == "split":
         raise PacRunnerError(f"precision 'split' needs a SIMD device ({', '.join(SIMD_DEVICES)}, simd)")
     if precision != "f64" and name == "cpu":
-        raise PacRunnerError(f"precision {precision!r} needs a GPU device (cuda, cuda_provider, metal) or a SIMD device")
+        raise PacRunnerError(f"precision {precision!r} needs a GPU device (cuda, cuda_provider, metal, cuda-straight, "
+                             "metal-straight) or a SIMD device")
     return name, precision
 
 

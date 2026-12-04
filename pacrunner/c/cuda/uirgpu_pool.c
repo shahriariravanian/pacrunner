@@ -42,6 +42,7 @@ int pac_gpu_run(const double *momenta, double *out, size_t points)
         double *host_momenta = (double *)s->host, *host_out = host_momenta + rows_m * points;
         memcpy(host_momenta, momenta, rows_m * points * d);
         UIRGPU_CHECK(cudaMemsetAsync(s->status, 0, sizeof(int), stream));
+        UIRGPU_CHECK(uirgpu_stack());
         for (size_t first = 0; first < points; first += chunk) {
             size_t q = points - first < chunk ? points - first : chunk;   /* this launch's points: ld = q */
             if (rows_m > 0)

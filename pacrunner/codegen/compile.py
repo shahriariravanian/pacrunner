@@ -44,11 +44,16 @@ def factor(i: int) -> str:
     return f"factors[{2 * i}]"
 
 
-def compile(path, prog: Lowered, examples: Optional[Examples] = None, interpreter: bool = False):
-    """the folder `path` for program `prog` (see the module); returns `path`"""
+def compile(path, prog: Lowered, examples: Optional[Examples] = None, interpreter: bool = False,
+            straight_rows: bool = False):
+    """the folder `path` for program `prog` (see the module); returns `path`. `straight_rows` (with
+    `interpreter`; branch ics27): the interpreter's folder with the rows as straight-line code
+    (compile_straight.py), the GPU baseline of the cuda-straight device"""
     if interpreter:
         from .compile_vm import compile_interpreter
-        return compile_interpreter(path, prog, examples=examples)
+        return compile_interpreter(path, prog, examples=examples, straight_rows=straight_rows)
+    if straight_rows:
+        raise CompileError("straight_rows is the interpreter's folder: interpreter=True")
     validate(prog)
     b = ArenaIndex.of(prog)
     if examples is not None:

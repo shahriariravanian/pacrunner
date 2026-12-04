@@ -138,8 +138,24 @@ def _source_file(name: str) -> str:
     return (METAL_DIR / name).read_bytes().decode("utf-8")
 
 
-def metal_source(prog: Lowered) -> str:
-    """runner.metal: the whole source of the program"""
+# uirvm.metal's uir_rows, and what it becomes with straight rows (its body skipped: uir_straight_rows instead).
+# A text change of this source only: uirvm.metal itself stays pac-julia's (the goldens embed it byte for byte).
+UIR_ROWS_HEAD = ("static inline int uir_rows(thread const uir_program &g, thread const uir_arena &a, device float2 *out, "
+                 "uint out_step)\n{\n")
+UIR_ROWS_STRAIGHT = ("/* the rows as straight-line code (uirstraight.metal, compile_straight.py) */\n"
+                     "static int uir_straight_rows(thread const uir_program &g, thread const uir_arena &a, device float2 *out, "
+                     "uint out_step);\n\n" + UIR_ROWS_HEAD + "    return uir_straight_rows(g, a, out, out_step);\n")
+
+
+def _straight_hook(text: str) -> str:
+    if text.count(UIR_ROWS_HEAD) != 1:
+        raise CompileError("c/metal/uirvm.metal: uir_rows not found (the straight rows' hook)")
+    return text.replace(UIR_ROWS_HEAD, UIR_ROWS_STRAIGHT)
+
+
+def metal_source(prog: Lowered, straight_rows: bool = False) -> str:
+    """runner.metal: the whole source of the program (straight_rows: UIR_STRAIGHT, its rows as
+    straight-line code after the stubs: uirstraight.metal and compile_straight.py's function)"""
     out = [f"// {prog.process} {prog.colour}: the program's Metal source, by PacRunner's compile_metal\n",
            "#ifndef MSL_SHIM_H\n",
            "#include <metal_stdlib>\n",
@@ -148,13 +164,21 @@ def metal_source(prog: Lowered) -> str:
            # shim are compiled with -ffp-contract=off, and the GPU gives their bits only with this
            "#pragma METAL fp contract(off)\n",
            "#endif\n"]
+    if straight_rows:
+        out.append("#define UIR_STRAIGHT 1\n")
     for f in METAL_SOURCES:
         out.append(f"\n// ---- c/metal/{f} ----\n")
-        out.append(_source_file(f))
+        out.append(_straight_hook(_source_file(f)) if straight_rows and f == "uirvm.metal" else _source_file(f))
     out.append("\n// ---- the program's kernels (kernel_msl.jl) and stubs ----\n")
     for k in used_kernels(prog):
         out.append(kernel_msl(k.name, k.mir) + "\n")
     out.append(metal_stubs(prog))
+    if straight_rows:
+        from .compile_straight import straight_rows as rows_msl
+        out.append("\n// ---- c/metal/uirstraight.metal ----\n")
+        out.append(_source_file("uirstraight.metal"))
+        out.append("\n// ---- the rows as straight-line code (compile_straight.py) ----\n")
+        out.append(rows_msl(prog, metal=True))
     return "".join(out)
 
 
@@ -229,12 +253,13 @@ clean:
 """
 
 
-def compile_metal(path, prog: Lowered):
-    """the folder of `prog` for Metal (see the module); returns `path`"""
+def compile_metal(path, prog: Lowered, straight_rows: bool = False):
+    """the folder of `prog` for Metal (see the module); returns `path`. `straight_rows` (branch ics27:
+    device metal-straight): the same program and entries, its rows as straight-line code"""
     validate(prog)
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
-    source = metal_source(prog)
+    source = metal_source(prog, straight_rows)
     program = metal_program(prog)
     (path / "runner.metal").write_bytes(source.encode("utf-8"))
     (path / "program.bin").write_bytes(program)

@@ -187,6 +187,29 @@ class Shim(unittest.TestCase):
                     self.assertLess(float(np.median(me)), 1e-6)
         self.assertGreater(checked, 0)
 
+    def test_straight_rows(self):
+        """device metal-straight's source (its rows as straight-line code) on the shim: the interpreter's outputs
+        bit for bit, every program of the fixtures with references (optimized)"""
+        checked = 0
+        for (name, folder, export, _) in golden_sets():
+            if folder.parent.name != "goldens":
+                continue
+            ls, refs = uir.load_recurrence_export(export), uir.recurrence_references(export)
+            for k, l in enumerate(ls):
+                if refs[k] is None:
+                    continue
+                prog, outs = uir.optimize(l), []
+                with tempfile.TemporaryDirectory() as where:
+                    for straight in (False, True):
+                        w = Path(where) / str(straight)
+                        codegen.compile_metal(w, prog, straight_rows=straight)
+                        lib = build_shim(ROOT / "test" / "metal_shim_run.cpp", w / "libshim_run.so", [cm.METAL_DIR, w])
+                        outs.append(run_points(lib.shim_run, prog, refs[k][0], (w / "program.bin").read_bytes()))
+                with self.subTest(export=name, program=k):
+                    self.assertTrue(bool(np.all(same_bits(outs[0], outs[1]))), "straight rows differ from the interpreter")
+                checked += 1
+        self.assertGreater(checked, 0)
+
 
 def gpu_exports():
     """the fixtures' exports, and PACRUNNER_TEST_METAL_EXPORTS'"""

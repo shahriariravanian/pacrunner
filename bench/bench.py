@@ -16,6 +16,8 @@ Variants (the suite "cpu" is "full" without the GPU ones; a variant runs where t
   simd-avx512, simd-split-avx512     the same with AVX-512 (x86-64 CPUs that have it)
   cuda-f64, cuda-mixed  CUDA libraries, MadSpace on the CPU (the GPU shared by its threads)
   metal-mixed           Metal libraries (macOS: mixed f32/df64), MadSpace on the CPU
+  cuda-straight-f64, cuda-straight-mixed, metal-straight-mixed   the same GPU builds with the program's rows as
+                        straight-line code instead of the UIR interpreter's loop (branch ics27: the baseline)
   cuda-full-f64, cuda-full-mixed     everything on the GPU (pacrunner device cuda_full, MadSpace's GPU runtime):
                         on NAME_gpu, a copy of the output with run.device = ["cuda"], made here when missing;
                         leading colour only (no full-colour process)
@@ -55,6 +57,9 @@ VARIANTS = {
     "cuda-f64": ("cuda", "f64", "cuda", False),
     "cuda-mixed": ("cuda", "mixed", "cuda", False),
     "metal-mixed": ("metal", "mixed", "metal", False),
+    "cuda-straight-f64": ("cuda-straight", "f64", "cuda", False),
+    "cuda-straight-mixed": ("cuda-straight", "mixed", "cuda", False),
+    "metal-straight-mixed": ("metal-straight", "mixed", "metal", False),
     "cuda-full-f64": ("cuda_full", "f64", "cuda-full", True),
     "cuda-full-mixed": ("cuda_full", "mixed", "cuda-full", True),
 }
@@ -62,7 +67,8 @@ VARIANTS = {
 SINGLE = {f"single-{v}": v for v in ("cpu", "cpu-jit", "simd-avx2", "simd-neon", "simd-split-avx2", "simd-split-neon",
                                      "simd-avx512", "simd-split-avx512")}
 VARIANTS.update({s: VARIANTS[v] for s, v in SINGLE.items()})
-GPU = {"cuda-f64", "cuda-mixed", "metal-mixed", "cuda-full-f64", "cuda-full-mixed"}
+GPU = {"cuda-f64", "cuda-mixed", "metal-mixed", "cuda-full-f64", "cuda-full-mixed", "cuda-straight-f64",
+       "cuda-straight-mixed", "metal-straight-mixed"}
 SUITES = {"full": list(VARIANTS), "cpu": [v for v in VARIANTS if v not in GPU]}
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
