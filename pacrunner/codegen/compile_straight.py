@@ -1,4 +1,4 @@
-"""The rows of a program as straight-line GPU code (branch ics27: devices cuda-straight and
+"""The rows of a program as straight-line GPU code (devices cuda-straight and
 metal-straight, the baseline the UIR interpreter is measured against).
 
 straight_rows(prog) is uir_straight_rows, the function that takes the place of the interpreter's

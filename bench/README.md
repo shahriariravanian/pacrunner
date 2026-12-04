@@ -26,7 +26,7 @@ the machine and revisions in `machine.txt` beside it. All paths and the pythons:
 | `simd-split-avx2` / `simd-split-neon` | the same, `split` (f64 kernel A, f32 kernel B) | cpu, full |
 | `simd-avx512`, `simd-split-avx512` | `simd-avx512`, f64 / `split` (x86-64 with AVX-512) | cpu, full |
 | `cuda-f64`, `cuda-mixed` / `metal-mixed` | `cuda`, f64 / mixed; `metal` (macOS: mixed); MadSpace on the CPU | full |
-| `cuda-straight-f64`, `cuda-straight-mixed` / `metal-straight-mixed` | `cuda-straight` / `metal-straight` (branch `ics27`): the same builds with the program's rows as straight-line code instead of the UIR interpreter's loop (the baseline for the paper) | full |
+| `cuda-straight-f64`, `cuda-straight-mixed` / `metal-straight-mixed` | `cuda-straight` / `metal-straight`: the same builds with the program's rows as straight-line code instead of the UIR interpreter's loop (the baseline for the paper) | full |
 | `cuda-full-f64`, `cuda-full-mixed` | `cuda_full`, f64 / mixed: everything on the GPU (MadSpace's GPU runtime) | full |
 
 A variant runs where the machine has it (`bench.py --list` shows which). `cuda-full` runs on `NAME_gpu`, a

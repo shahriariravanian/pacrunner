@@ -17,7 +17,7 @@ Variants (the suite "cpu" is "full" without the GPU ones; a variant runs where t
   cuda-f64, cuda-mixed  CUDA libraries, MadSpace on the CPU (the GPU shared by its threads)
   metal-mixed           Metal libraries (macOS: mixed f32/df64), MadSpace on the CPU
   cuda-straight-f64, cuda-straight-mixed, metal-straight-mixed   the same GPU builds with the program's rows as
-                        straight-line code instead of the UIR interpreter's loop (branch ics27: the baseline)
+                        straight-line code instead of the UIR interpreter's loop (the baseline)
   cuda-full-f64, cuda-full-mixed     everything on the GPU (pacrunner device cuda_full, MadSpace's GPU runtime):
                         on NAME_gpu, a copy of the output with run.device = ["cuda"], made here when missing;
                         leading colour only (no full-colour process)

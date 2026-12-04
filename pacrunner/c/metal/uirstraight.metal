@@ -1,5 +1,5 @@
-/* uirstraight.metal: the rows of a program as straight-line code on Metal (device metal-straight, branch
- * ics27); c/uirstraight.c's Metal twin. A runner.metal with UIR_STRAIGHT has this file after
+/* uirstraight.metal: the rows of a program as straight-line code on Metal (device metal-straight);
+ * c/uirstraight.c's Metal twin. A runner.metal with UIR_STRAIGHT has this file after
  * uirvm.metal and its uir_stub, then uir_straight_rows (compile_straight.py), which uirvm.metal's
  * uir_rows calls in place of its fetch-decode-dispatch loop. Each helper is uirvm.metal's row with its
  * fields as arguments (the same calls in the same order: the interpreter's bits); kernel rows stay

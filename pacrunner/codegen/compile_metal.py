@@ -254,8 +254,8 @@ clean:
 
 
 def compile_metal(path, prog: Lowered, straight_rows: bool = False):
-    """the folder of `prog` for Metal (see the module); returns `path`. `straight_rows` (branch ics27:
-    device metal-straight): the same program and entries, its rows as straight-line code"""
+    """the folder of `prog` for Metal (see the module); returns `path`. `straight_rows` (device
+    metal-straight): the same program and entries, its rows as straight-line code"""
     validate(prog)
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)

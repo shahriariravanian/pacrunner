@@ -1,4 +1,4 @@
-/* uirstraight.c: the rows of a program as straight-line code (the "-straight" GPU devices, branch ics27).
+/* uirstraight.c: the rows of a program as straight-line code (the "-straight" GPU devices).
  * A runner.c built with UIR_STRAIGHT includes it after uirvm.c and its uir_stub, then defines
  * uir_straight_rows (compile_straight.py): one call per row, its operands constants (plane starts,
  * forms, table indices, flags) instead of a word decoded at run time. uirvm.c's uir_rows calls it in

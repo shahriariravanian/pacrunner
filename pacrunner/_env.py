@@ -25,7 +25,7 @@ SIMD_DEVICES = {"simd-avx2": 4, "simd-avx512": 8, "simd-neon": 2}
 # cpu-jit: the CPU runner made by symjit: the SIMD devices' kernel of a program (simd-avx2's on x86-64, simd-neon's on
 # aarch64) as symjit's scalar kernel, one event a call; f64, the cpu runner's bits; builds where a SIMD device does
 CPU_JIT = "cpu-jit"
-# cuda-straight, metal-straight (branch ics27): cuda's and metal's builds with the program's rows as straight-line
+# cuda-straight, metal-straight: cuda's and metal's builds with the program's rows as straight-line
 # code instead of the UIR interpreter's loop (compile_straight.py), the baseline the interpreter is measured against
 STRAIGHT_DEVICES = {"cuda-straight": "cuda", "metal-straight": "metal"}
 DEVICES = ("cpu", CPU_JIT, *SIMD_DEVICES, "cuda", "cuda_provider", "metal", *STRAIGHT_DEVICES)

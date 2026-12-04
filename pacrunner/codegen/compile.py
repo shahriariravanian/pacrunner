@@ -47,7 +47,7 @@ def factor(i: int) -> str:
 def compile(path, prog: Lowered, examples: Optional[Examples] = None, interpreter: bool = False,
             straight_rows: bool = False):
     """the folder `path` for program `prog` (see the module); returns `path`. `straight_rows` (with
-    `interpreter`; branch ics27): the interpreter's folder with the rows as straight-line code
+    `interpreter`): the interpreter's folder with the rows as straight-line code
     (compile_straight.py), the GPU baseline of the cuda-straight device"""
     if interpreter:
         from .compile_vm import compile_interpreter

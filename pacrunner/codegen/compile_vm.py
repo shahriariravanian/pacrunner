@@ -224,7 +224,7 @@ def compile_vm_run(w: CodeWriter, prog: Lowered, b: ArenaIndex) -> None:
 
 
 def compile_interpreter(path, prog: Lowered, examples: Optional[Examples] = None, straight_rows: bool = False):
-    """the interpreter's folder; `straight_rows` (branch ics27: the cuda-straight devices): the same
+    """the interpreter's folder; `straight_rows` (the cuda-straight device): the same
     program and entries, but uir_rows runs the rows as straight-line code (compile_straight.py)"""
     validate(prog)
     b = ArenaIndex.of(prog)
