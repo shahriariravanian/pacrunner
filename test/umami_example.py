@@ -12,11 +12,12 @@ The two values come from the same library at the same point, so they must agree 
 
 usage: python umami_example.py [WORKDIR]     (default: ./umami_example; an existing artifact is reused)
 
-Run it with the pyAmpliCol environment's python (its bin/ holds `pyamplicol` and `rusticol-config`),
-MadSpace on PYTHONPATH (e.g. MadGraph7/madspace/install) and Symbolica usable (pyAmpliCol generates
-with it; here XDG_RUNTIME_DIR=$HOME/.cache/xdg-runtime):
+Run it with the python of an environment that has pyAmpliCol (its bin/ holds `pyamplicol` and
+`rusticol-config`) and MadSpace (installed there, or on PYTHONPATH, e.g. MadGraph7/madspace/install),
+with Symbolica usable (pyAmpliCol generates with it; it needs a writable XDG_RUNTIME_DIR):
 
-  PYTHONPATH=~/mg7/madspace/install ~/pyamplicol-1.0/.venv/bin/python test/umami_example.py"""
+  VENV/bin/python test/umami_example.py
+  PYTHONPATH=MadGraph7/madspace/install VENV/bin/python test/umami_example.py   (MadSpace not in VENV)"""
 
 import glob
 import json

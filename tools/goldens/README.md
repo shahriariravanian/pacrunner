@@ -6,7 +6,7 @@ generated C folders and the UMAMI layer's generated files. The Python port must 
 JSON value for value, the C byte for byte.
 
 ```bash
-julia --project=$HOME/pac-julia tools/goldens/make_goldens.jl [--compile-max N] OUT EXPORT[,METADATA] ...
+julia --project=PAC_JULIA tools/goldens/make_goldens.jl [--compile-max N] OUT EXPORT[,METADATA] ...
 ```
 
 `EXPORT` is a schema-2 recurrence export (`pyamplicol export-recurrence`, with `--reference-points` for
@@ -54,9 +54,9 @@ project is a pac-julia checkout; `manifest.json` records its revision.
 
 ## Checks of the goldens themselves (2026-11-20, pac-julia 8a666da)
 
-Corpus: the eight pyAmpliCol 1.0.2 reference exports (`~/pyamplicol-1.0/exports2ref` on the x86-64
-machine: gg_3g, gg_4g, pp_3j, ttgg, uu_ttgg, zgg, zgggg, zggg_union; 856 programs, 83 UMAMI
-libraries), written to `~/symjit-data/pacrunner-goldens` (181 MB, 18 s).
+Corpus: the eight pyAmpliCol 1.0.2 reference exports (`~/symjit-data/exports2ref`, the artifacts'
+UMAMI metadata in `~/symjit-data/artifacts`): gg_3g, gg_4g, pp_3j, ttgg, uu_ttgg, zgg, zgggg,
+zggg_union; 856 programs, 83 UMAMI libraries, written to `~/symjit-data/pacrunner-goldens` (181 MB, 18 s).
 
 - Every compiled folder (336: 84 entries × 4 variants), with pac-julia's `c/` copied in, passes
   `make test`: every output bit-identical to RustiCol's reference values.
