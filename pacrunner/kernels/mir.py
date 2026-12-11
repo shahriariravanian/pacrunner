@@ -1,5 +1,5 @@
 """A symjit kernel's MIR from symjit's application JSON (symjit ≥ 2.29, format "symjit-application"
-v1; symjit's rust/mir/json.rs): `read_mir(sjb bytes)` calls `symjit.mir_json(bytes, "json-complex")`, which reads
+v1 or v2; symjit's rust/mir/json.rs): `read_mir(sjb bytes)` calls `symjit.mir_json(bytes, "json-complex")`, which reads
 the saved application without compiling it and writes its MIR of real operations (a complex model's
 complexified, LoadComplex/SaveComplex and ComplexBi kept). This replaces pac-julia's sjb.jl and
 complexify.jl.
@@ -249,7 +249,10 @@ def double(bits: str) -> float:
 # ---- the kernel ---------------------------------------------------------------------------------------------
 
 FORMAT = "symjit-application"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+# format 2 (symjit 2.29.5) adds the writer (`producer`), the called functions' kinds (`calls`) and
+# `opt_ext` in the options (when not 0); the program and the MIR are as in format 1
+FORMAT_VERSIONS = (1, 2)
 
 
 @dataclass(frozen=True)
@@ -277,14 +280,15 @@ class Mir:
 
 
 def parse_mir(text: Union[str, bytes, dict]) -> Mir:
-    """a Mir from symjit's application JSON (format "symjit-application" v1: the program in
+    """a Mir from symjit's application JSON (format "symjit-application" v1 or v2: the program in
     `program`, the MIR in `mir`)"""
     d = text if isinstance(text, dict) else json.loads(text)
     if d.get("format") == "symjit-mir":
         raise MirError(f"the MIR JSON of symjit {d.get('symjit_version', '?')} before the application format "
                        f"(a 2.29 development build): update symjit ({SYMJIT_INSTALL})")
-    if d.get("format") != FORMAT or d.get("format_version") != FORMAT_VERSION:
-        raise MirError(f"format {d.get('format')} v{d.get('format_version')}, this reader takes {FORMAT} v{FORMAT_VERSION}")
+    if d.get("format") != FORMAT or d.get("format_version") not in FORMAT_VERSIONS:
+        raise MirError(f"format {d.get('format')} v{d.get('format_version')}, this reader takes {FORMAT} "
+                       f"v{FORMAT_VERSIONS[0]} to v{FORMAT_VERSIONS[-1]}")
     (prog, m) = (d["program"], d["mir"])
     options = dict(prog["config"]["options"])
     if options.get("complex") and not m["complexified"]:
