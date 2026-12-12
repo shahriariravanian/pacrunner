@@ -5,7 +5,7 @@ a C compiler: no Python, no generated program.
 
 ```bash
 make                      # builds uirvm_test against ../../pacrunner/c
-./uirvm_test              # 25 tests × 2000 random cases
+./uirvm_test              # 26 tests × 2000 random cases
 ./uirvm_test --bench      # ns per row, by row kind
 make clean && make UIRVM_DIR=/path/to/optimised/c    # another uirvm.c (and its pacops.c)
 ```
@@ -14,7 +14,7 @@ make clean && make UIRVM_DIR=/path/to/optimised/c    # another uirvm.c (and its 
 
 A small program over random tables, with a random arena and random momenta:
 
-- one row + `END` for each row kind (vertex ×5, propagator ×3, closure, scale, clear, source plain
+- one row + `END` for each row kind (vertex ×6, propagator ×3, closure, scale, clear, source plain
   and embedded, clear-amplitude, copy, scatter, reduce, kernel, kernel-direct);
 - vertex runs of 2–4 rows into one current (`FIRST`/`LAST`, `SET` or add on the first);
 - a failing kernel among other rows (`uir_run` returns its status and stops);

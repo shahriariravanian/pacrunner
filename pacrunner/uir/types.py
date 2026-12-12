@@ -1,4 +1,4 @@
-"""UIR, the Unified Intermediate Representation (v0.8): a program as a flat list of fixed-size rows with
+"""UIR, the Unified Intermediate Representation (v0.9): a program as a flat list of fixed-size rows with
 every operand resolved, which the back ends read (the C generator, the GPU interpreters' 8-byte
 encoding). `load_recurrence_export` (export.py) reads RustiCol's recurrence export into it row for
 row. The design is section 7 of the pac-julia design doc ("The lowered IR"); this is pac-julia's
@@ -8,6 +8,10 @@ v0.8: sources are rows (SOURCE, anywhere in the stream: a program of several run
 sources in it) and may scatter their components (an embedding); the reduction is rows (REDUCE, after
 each run: out[h] += weight × |scale × amplitude|²); CLEAR_AMPLITUDE, COPY and SCATTER (RustiCol's
 certified reuse and fanout); KERNEL_DIRECT stores the kernel's pairs unscaled, with its mode.
+
+v0.9 (pacrunner, after pac-julia's v0.8): V_THREE_VECTOR_FULL (opcode 18), the complete three-gluon vertex of
+MadGraph7 main's pyAmpliCol; the encoding is v0.8's otherwise. pac-julia's goldens record "0.8.0": the
+tests compare that field as LOWERED_BY_PAC_JULIA (test/python/goldens.py).
 
 Operands are edges: an edge is a (current, momentum form) pair, and the edge table gives each edge's
 current, whose layout entry gives its planes.
@@ -23,7 +27,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Optional
 
-UIR_VERSION = "0.8.0"   # as pac-julia spells v"0.8"
+UIR_VERSION = "0.9.0"   # as pac-julia spells a version (v"0.8" was "0.8.0")
 
 
 class PhysicalType(IntEnum):
@@ -62,11 +66,17 @@ class Opcode(IntEnum):
     COPY = 15             # a current's components × a factor into another (RustiCol's certified reuse)
     SCATTER = 16          # a fanout scatter: as COPY, with a mode and RustiCol's factor shortcuts
     REDUCE = 17           # out[h] += weight × |amplitude|² (the amplitude × its replay scale first)
+    V_THREE_VECTOR_FULL = 18   # l vector, r vector → vector; reads both momenta (a vertex numbered after the rows)
     END = 31              # the end of the stream: in the encoding only, its last word
 
 
 def is_vertex(op: Opcode) -> bool:
-    return op <= Opcode.V_THREE_VECTOR
+    return op <= Opcode.V_THREE_VECTOR or op == Opcode.V_THREE_VECTOR_FULL
+
+
+def reads_momenta(op: Opcode) -> bool:
+    """the vertices that read their operands' momenta: the three-gluon ones"""
+    return op == Opcode.V_THREE_VECTOR or op == Opcode.V_THREE_VECTOR_FULL
 
 
 def is_propagator(op: Opcode) -> bool:

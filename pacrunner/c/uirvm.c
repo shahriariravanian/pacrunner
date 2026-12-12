@@ -1,4 +1,4 @@
-/* uirvm: the interpreter of UIR v0.8 (uirvm.h). The arithmetic is pacops' (pacops.h), on the
+/* uirvm: the interpreter of UIR v0.9 (uirvm.h). The arithmetic is pacops' (pacops.h), on the
  * operands loaded into local arrays, so the values are the straight-line C's bit for bit; only the
  * storage differs. A row is its word (`w`, uirvm.h), its fields read by the UIR_ macros where used. A program's runner.c includes this file (one translation unit, as nvcc wants it)
  * and defines uir_stub, which uses uir_input and uir_output. */
@@ -104,7 +104,8 @@ PAC_FN static UIR_INLINE void vertex_row(const uir_program *g, const uir_arena *
         pac_real u[4], q[4];
         load_form_r(a, edge_form(g, UIR_L(w)), u);
         load_form_r(a, edge_form(g, UIR_R(w)), q);
-        vertex_three_vector(v, l, r, u, q);
+        if (op == UIR_V_THREE_VECTOR_FULL) vertex_three_vector_full(v, l, r, u, q);
+        else vertex_three_vector(v, l, r, u, q);
     }
     }
     uint32_t d = edge_start(g, UIR_D(w));
@@ -127,6 +128,7 @@ PAC_FN static UIR_INLINE void run_vertex(const uir_program *g, const uir_arena *
     case UIR_V_WEYL_VECTOR_B: vertex_row(g, a, w, acc, UIR_V_WEYL_VECTOR_B, 2, 4, 2); break;
     case UIR_V_TENSOR_VECTOR: vertex_row(g, a, w, acc, UIR_V_TENSOR_VECTOR, 6, 4, 4); break;
     case UIR_V_VECTOR_WEDGE: vertex_row(g, a, w, acc, UIR_V_VECTOR_WEDGE, 4, 4, 6); break;
+    case UIR_V_THREE_VECTOR_FULL: vertex_row(g, a, w, acc, UIR_V_THREE_VECTOR_FULL, 4, 4, 4); break;
     default: vertex_row(g, a, w, acc, UIR_V_THREE_VECTOR, 4, 4, 4); break;
     }
 }
@@ -340,7 +342,7 @@ PAC_FN int uir_rows(const uir_program *g, const uir_arena *a, double *out)
         const uint32_t *w = g->rows + 2 * (size_t)k++;
         uint32_t op = UIR_OP(w);
         if (op == UIR_END) break;
-        if (op <= UIR_V_THREE_VECTOR) {
+        if (op <= UIR_V_THREE_VECTOR || op == UIR_V_THREE_VECTOR_FULL) {
             run_vertex(g, a, w, acc);
         } else if (op <= UIR_P_VECTOR) {
             run_propagator(g, a, w);

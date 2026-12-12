@@ -21,7 +21,7 @@ from typing import Optional
 
 from ..simd import split_kernel
 from ..simd.mir import Mir, Val
-from ..uir import InputKind, Lowered, Opcode, PhysicalType, is_kernel, is_propagator, is_vertex, source_fields
+from ..uir import InputKind, Lowered, Opcode, PhysicalType, is_kernel, is_propagator, is_vertex, reads_momenta, source_fields
 from .compile_simd import PROPAGATOR, VERTEX, Assembler, SimdError, called, fl32, library, rf, rmul32
 from .common import kernel_info
 
@@ -320,7 +320,7 @@ class SplitB(Assembler):
             ins = {**self.current_inputs("l", op.l, nl), **self.current_inputs("r", op.r, nr)}
             s = rmul32(rf(p.scales[op.t]), rf(p.factors[op.x]))
             ins["s.re"], ins["s.im"] = s.real, s.imag
-            if o == Opcode.V_THREE_VECTOR:
+            if reads_momenta(o):
                 fu, fv = p.edge_form(op.l), p.edge_form(op.r)
                 for j in range(4):
                     ins[f"u{j}"], ins[f"v{j}"] = self.form(fu, j), self.form(fv, j)

@@ -185,7 +185,7 @@ static const char *op_name(uint32_t op)
     static const char *names[] = {"V_WEYL_VECTOR_A", "V_WEYL_VECTOR_B", "V_TENSOR_VECTOR", "V_VECTOR_WEDGE",
                                   "V_THREE_VECTOR", "P_WEYL_A", "P_WEYL_B", "P_VECTOR", "CLOSURE", "SCALE",
                                   "CLEAR", "KERNEL", "KERNEL_DIRECT", "SOURCE", "CLEAR_AMPLITUDE", "COPY",
-                                  "SCATTER", "REDUCE"};
+                                  "SCATTER", "REDUCE", "V_THREE_VECTOR_FULL"};
     return op < sizeof names / sizeof names[0] ? names[op] : op == UIR_END ? "END" : "?";
 }
 
@@ -196,8 +196,16 @@ static void print_row(const row *w)
     else fprintf(stderr, " L %u R %u X %u\n", w->l, w->r, w->x);
 }
 
-/* the vertex opcodes' shapes: l, r, out components */
-static const int vshape[5][3] = {{2, 4, 2}, {2, 4, 2}, {6, 4, 4}, {4, 4, 6}, {4, 4, 4}};
+/* the vertex opcodes' shapes: l, r, out components (by opcode: V_THREE_VECTOR_FULL is 18) */
+static const int vshape[UIR_V_THREE_VECTOR_FULL + 1][3] = {
+    [UIR_V_WEYL_VECTOR_A] = {2, 4, 2}, [UIR_V_WEYL_VECTOR_B] = {2, 4, 2}, [UIR_V_TENSOR_VECTOR] = {6, 4, 4},
+    [UIR_V_VECTOR_WEDGE] = {4, 4, 6}, [UIR_V_THREE_VECTOR] = {4, 4, 4}, [UIR_V_THREE_VECTOR_FULL] = {4, 4, 4}};
+
+/* the vertex opcodes; a random one */
+static const int vops[] = {UIR_V_WEYL_VECTOR_A, UIR_V_WEYL_VECTOR_B, UIR_V_TENSOR_VECTOR, UIR_V_VECTOR_WEDGE,
+                           UIR_V_THREE_VECTOR, UIR_V_THREE_VECTOR_FULL};
+#define NVOPS ((int)(sizeof vops / sizeof vops[0]))
+static int random_vop(void) { return vops[irand(NVOPS)]; }
 
 static row vertex_row_of(uint32_t op, uint32_t d, int first, int last, int set)
 {
@@ -212,11 +220,15 @@ static row vertex_row_of(uint32_t op, uint32_t d, int first, int last, int set)
 /* a vertex run: 1 to len rows into one current, opcodes of one output shape */
 static int gen_vertex_run(row *rows, int op, int len)
 {
-    static const int same[5][2] = {{0, 1}, {0, 1}, {2, 4}, {3, 3}, {2, 4}};
+    /* the opcodes of op's output shape */
+    static const int same[UIR_V_THREE_VECTOR_FULL + 1][3] = {
+        [UIR_V_WEYL_VECTOR_A] = {0, 1, 0}, [UIR_V_WEYL_VECTOR_B] = {0, 1, 1},
+        [UIR_V_TENSOR_VECTOR] = {2, 4, UIR_V_THREE_VECTOR_FULL}, [UIR_V_VECTOR_WEDGE] = {3, 3, 3},
+        [UIR_V_THREE_VECTOR] = {2, 4, UIR_V_THREE_VECTOR_FULL}, [UIR_V_THREE_VECTOR_FULL] = {2, 4, UIR_V_THREE_VECTOR_FULL}};
     uint32_t d = (uint32_t)pick_edge(vshape[op][2]);
     int set = irand(2);
     for (int k = 0; k < len; k++) {
-        uint32_t o = k == 0 ? (uint32_t)op : (uint32_t)same[op][irand(2)];
+        uint32_t o = k == 0 ? (uint32_t)op : (uint32_t)same[op][irand(3)];
         rows[k] = vertex_row_of(o, d, k == 0, k == len - 1, set);
     }
     return len;
@@ -320,7 +332,7 @@ static int gen_mix(row *rows, int target)
     int n = 0;
     while (n < target) {
         switch (irand(12)) {
-        case 0: case 1: case 2: n += gen_vertex_run(rows + n, irand(5), 1 + irand(4)); break;
+        case 0: case 1: case 2: n += gen_vertex_run(rows + n, random_vop(), 1 + irand(4)); break;
         case 3: rows[n++] = gen_propagator((uint32_t)(UIR_P_WEYL_A + irand(3))); break;
         case 4: rows[n++] = gen_closure(); break;
         case 5: rows[n++] = gen_scale_clear(irand(2) ? UIR_SCALE : UIR_CLEAR); break;
@@ -466,7 +478,7 @@ static int ref_row(arena *a, const row *w, cplx *acc)
     int d = edge_st[w->d];
     switch (w->op) {
     case UIR_V_WEYL_VECTOR_A: case UIR_V_WEYL_VECTOR_B: case UIR_V_TENSOR_VECTOR: case UIR_V_VECTOR_WEDGE:
-    case UIR_V_THREE_VECTOR: {
+    case UIR_V_THREE_VECTOR: case UIR_V_THREE_VECTOR_FULL: {
         const int *sh = vshape[w->op];
         ref_load(a, edge_st[w->l], sh[0], l);
         ref_load(a, edge_st[w->r], sh[1], r);
@@ -475,6 +487,8 @@ static int ref_row(arena *a, const row *w, cplx *acc)
         case UIR_V_WEYL_VECTOR_B: vertex_weyl_vector_b(v, l, r); break;
         case UIR_V_TENSOR_VECTOR: vertex_tensor_vector(v, l, r); break;
         case UIR_V_VECTOR_WEDGE: vertex_vector_wedge(v, l, r); break;
+        case UIR_V_THREE_VECTOR_FULL:
+            ref_form(a, edge_fm[w->l], u); ref_form(a, edge_fm[w->r], q); vertex_three_vector_full(v, l, r, u, q); break;
         default: ref_form(a, edge_fm[w->l], u); ref_form(a, edge_fm[w->r], q); vertex_three_vector(v, l, r, u, q);
         }
         cplx s = mul(get(scales, (int)w->t), get(factors, (int)w->x));
@@ -682,7 +696,7 @@ typedef struct {
 
 static int t_forms(row *rows, int v) { (void)rows; (void)v; return 0; }
 static int t_vertex(row *rows, int op) { return gen_vertex_run(rows, op, 1); }
-static int t_vertex_run(row *rows, int v) { (void)v; return gen_vertex_run(rows, irand(5), 2 + irand(3)); }
+static int t_vertex_run(row *rows, int v) { (void)v; return gen_vertex_run(rows, random_vop(), 2 + irand(3)); }
 static int t_propagator(row *rows, int op) { rows[0] = gen_propagator((uint32_t)op); return 1; }
 static int t_closure(row *rows, int v) { (void)v; rows[0] = gen_closure(); return 1; }
 static int t_scale_clear(row *rows, int op) { rows[0] = gen_scale_clear((uint32_t)op); return 1; }
@@ -712,6 +726,7 @@ static const test tests[] = {
     {"vertex_tensor_vector", t_vertex, UIR_V_TENSOR_VECTOR},
     {"vertex_vector_wedge", t_vertex, UIR_V_VECTOR_WEDGE},
     {"vertex_three_vector", t_vertex, UIR_V_THREE_VECTOR},
+    {"vertex_three_vector_full", t_vertex, UIR_V_THREE_VECTOR_FULL},
     {"vertex_run", t_vertex_run, 0},
     {"propagator_weyl_a", t_propagator, UIR_P_WEYL_A},
     {"propagator_weyl_b", t_propagator, UIR_P_WEYL_B},
@@ -749,7 +764,7 @@ static int bench_rows(row *rows, int kind, int target)
     while (n < target) {
         if (kind < 5) n += gen_vertex_run(rows + n, kind, 1);
         else switch (kind) {
-        case 5: n += gen_vertex_run(rows + n, irand(5), 3); break;
+        case 5: n += gen_vertex_run(rows + n, random_vop(), 3); break;
         case 6: case 7: case 8: rows[n++] = gen_propagator((uint32_t)(UIR_P_WEYL_A + kind - 6)); break;
         case 9: rows[n++] = gen_closure(); break;
         case 10: rows[n++] = gen_scale_clear(UIR_SCALE); break;
@@ -758,6 +773,7 @@ static int bench_rows(row *rows, int kind, int target)
         case 13: rows[n++] = gen_copy(UIR_SCATTER); break;
         case 14: rows[n++] = gen_reduce(); break;
         case 15: rows[n++] = gen_kernel(UIR_KERNEL); break;
+        case 17: n += gen_vertex_run(rows + n, UIR_V_THREE_VECTOR_FULL, 1); break;
         default: n += gen_mix(rows + n, 1); break;
         }
     }
@@ -771,7 +787,7 @@ static void bench(int target)
         {"vertex_vector_wedge", 3}, {"vertex_three_vector", 4}, {"vertex runs of 3", 5},
         {"propagator_weyl_a", 6}, {"propagator_weyl_b", 7}, {"propagator_vector", 8}, {"closure", 9},
         {"scale", 10}, {"source", 11}, {"copy", 12}, {"scatter", 13}, {"reduce", 14}, {"kernel", 15},
-        {"mix", 16},
+        {"mix", 16}, {"vertex_three_vector_full", 17},
     };
     static row rows[MAXROWS];
     arena A, S;

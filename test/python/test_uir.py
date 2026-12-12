@@ -92,7 +92,8 @@ class Fixture(unittest.TestCase):
         rows = [LOp(Opcode.V_THREE_VECTOR, set=True, first=True, last=True, d=9000, t=2000, l=8191, r=1, x=63),
                 LOp(Opcode.KERNEL, d=3, t=4, l=None, r=5, x=6),
                 LOp(Opcode.REDUCE, d=1, t=2, n=70000, x=None),
-                LOp(Opcode.SOURCE, d=1, t=0, n=uir.source_template(uir.PhysicalType.WEYL, True, -1, 1), l=2000)]
+                LOp(Opcode.SOURCE, d=1, t=0, n=uir.source_template(uir.PhysicalType.WEYL, True, -1, 1), l=2000),
+                LOp(Opcode.V_THREE_VECTOR_FULL, set=False, first=True, last=True, d=9001, t=2001, l=8190, r=2, x=62)]
         words: list = []
         from pacrunner.uir.encode import _encode_row
         for op in rows:
@@ -118,6 +119,20 @@ class Fixture(unittest.TestCase):
         d["kernels"][0] = dict(d["kernels"][0], sha256="0" * 64)
         with self.assertRaises(uir.ExportError):
             uir.export_kernels(d)
+
+
+class Version(unittest.TestCase):
+    def test_python_and_c_agree(self):
+        import re
+        from pacrunner import _env
+        major, minor, _ = (int(x) for x in uir.UIR_VERSION.split("."))
+        m = re.search(r"#define UIR_VERSION \(\((\d+)u << 16\) \| (\d+)u\)", (_env.C_DIR / "uirvm.h").read_text())
+        self.assertIsNotNone(m)
+        self.assertEqual((int(m.group(1)), int(m.group(2))), (major, minor))
+
+    def test_v0_9_has_three_vector_full(self):
+        self.assertEqual(uir.UIR_VERSION, "0.9.0")
+        self.assertEqual(Opcode.V_THREE_VECTOR_FULL, 18)
 
 
 if __name__ == "__main__":

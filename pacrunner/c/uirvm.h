@@ -1,4 +1,4 @@
-/* uirvm: the interpreter of UIR v0.8 (the pac-julia design doc, "The lowered IR" and "The 8-byte
+/* uirvm: the interpreter of UIR v0.9 (the pac-julia design doc, "The lowered IR" and "The 8-byte
  * encoding"), in portable C: one source for the CPU (cc, a test of the encoding against the
  * straight-line C and the Julia runners) and the GPU (nvcc, hipcc: one thread per point).
  *
@@ -54,7 +54,7 @@
 extern "C" {
 #endif
 
-#define UIR_VERSION ((0u << 16) | 8u)   /* major << 16 | minor */
+#define UIR_VERSION ((0u << 16) | 9u)   /* major << 16 | minor */
 
 /* the opcodes (bits 0-4 of word 0) */
 enum {
@@ -62,6 +62,7 @@ enum {
     UIR_P_WEYL_A, UIR_P_WEYL_B, UIR_P_VECTOR,
     UIR_CLOSURE, UIR_SCALE, UIR_CLEAR, UIR_KERNEL, UIR_KERNEL_DIRECT, UIR_SOURCE,
     UIR_CLEAR_AMPLITUDE, UIR_COPY, UIR_SCATTER, UIR_REDUCE,
+    UIR_V_THREE_VECTOR_FULL,          /* 18: a vertex, after the other rows (added without renumbering) */
     UIR_END = 31                      /* the stream's last word: no fields */
 };
 

@@ -1,4 +1,4 @@
-"""The optional passes over a Lowered (UIR v0.8): pac-julia's src/passes.jl. Each returns a new,
+"""The optional passes over a Lowered (UIR v0.9): pac-julia's src/passes.jl. Each returns a new,
 validated Lowered whose values are the input's bit for bit; `optimize` runs both.
 
   sort_runs  each segment of consecutive vertex rows stably sorted by destination, when safe
