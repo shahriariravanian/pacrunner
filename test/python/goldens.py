@@ -37,6 +37,17 @@ def golden_sets():
 
 # ---- values as the goldens write them
 
+# pac-julia lowers to UIR v0.8 ("0.8.0" in the goldens, which stay pac-julia's bytes); pacrunner's v0.9 only adds
+# an opcode (V_THREE_VECTOR_FULL, in no golden), so its version is compared as pac-julia's. Any other version
+# stays as it is and differs.
+LOWERED_BY_PAC_JULIA = "0.8.0"
+
+
+def golden_version(version: str) -> str:
+    from pacrunner.uir import UIR_VERSION
+    return LOWERED_BY_PAC_JULIA if version == UIR_VERSION else version
+
+
 def bits(x: float) -> str:
     return "0x%016x" % struct.unpack("<Q", struct.pack("<d", float(x)))[0]
 
@@ -55,7 +66,7 @@ def op_json(op):
 
 def lowered_json(l):
     return {
-        "version": l.version,
+        "version": golden_version(l.version),
         "process": l.process,
         "colour": l.colour,
         "legs": l.legs,
@@ -84,7 +95,7 @@ def lowered_json(l):
 
 
 def encoded_json(e):
-    return {"version": e.version, "rows": ["0x%016x" % w for w in e.rows], "edges": list(e.edges)}
+    return {"version": golden_version(e.version), "rows": ["0x%016x" % w for w in e.rows], "edges": list(e.edges)}
 
 
 def first_difference(a, b, path="$"):

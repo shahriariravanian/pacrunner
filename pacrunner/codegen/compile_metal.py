@@ -13,7 +13,9 @@ UIR interpreter in the Metal Shading Language, mixed f32/df64 (c/metal/PLAN.md).
                    pool), Makefile (macOS: cc -fobjc-arc, the Metal and Foundation frameworks)
 
 runner.metal is also C++: with c/metal/msl_shim.h before it, it compiles on any CPU, which is how
-test_metal_shim.py checks it on Linux. The files are pac-julia's byte for byte.
+test_metal_shim.py checks it on Linux. The files are pac-julia's byte for byte, but for a program with the
+complete three-gluon vertex (three_vector_full), which pac-julia lacks: compile_metal adds it to the sources'
+text (THREE_VECTOR_FULL_HOOKS).
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ import numpy as np
 from .. import _env
 from ..kernels import kernel_msl
 from ..kernels.kernel_c import df64_pair
-from ..uir import Encoded, Lowered, encode, validate
+from ..uir import Encoded, Lowered, Opcode, encode, validate
 from .common import CompileError, cstring, used_kernels
 from .compile_vm import check_interpretable, firsts, halves, input_code
 
@@ -153,6 +155,64 @@ def _straight_hook(text: str) -> str:
     return text.replace(UIR_ROWS_HEAD, UIR_ROWS_STRAIGHT)
 
 
+# The complete three-gluon vertex (three_vector_full, pacops.c's vertex_three_vector_full), which pac-julia's Metal
+# sources lack: added to their text for a program that uses it, so the sources (and the goldens of every other
+# program) stay pac-julia's byte for byte. (file, the text, what it becomes)
+THREE_VECTOR_FULL_MSL = """
+/* the complete colour-ordered three-gluon vertex (pacops.c's vertex_three_vector_full; added by compile_metal):
+ * o[j] = (l·r)(u[j] - v[j]) + ((l·(u + 2v)) r[j] - (r·(2u + v)) l[j]) */
+static inline void vertex_three_vector_full(thread float *out, thread const float *l, thread const float *r,
+                                            thread const float *u, thread const float *v)
+{
+    float wl[4], wr[4];
+    for (int j = 0; j < 4; j++) {
+        wl[j] = u[j] + 2.0f * v[j];
+        wr[j] = 2.0f * u[j] + v[j];
+    }
+    rcplx lr = dot(l, r), lw = dot_real(l, wl), rw = dot_real(r, wr);
+    rcplx o[4];
+    for (int j = 0; j < 4; j++)
+        o[j] = radd(rmulr(lr, u[j] - v[j]), rsub(rmul(lw, rget(r, j)), rmul(rw, rget(l, j))));
+    for (int j = 0; j < 4; j++) rput(out, j, o[j]);
+}
+"""
+THREE_VECTOR_CALL = "        vertex_three_vector(v, l, r, u, q);\n"
+THREE_VECTOR_FULL_CALL = ("        if (op == UIR_V_THREE_VECTOR_FULL) vertex_three_vector_full(v, l, r, u, q);\n"
+                          "        else vertex_three_vector(v, l, r, u, q);\n")
+THREE_VECTOR_FULL_HOOKS = {
+    "pacops.metal": [
+        ("       VERTEX_THREE_VECTOR };", "       VERTEX_THREE_VECTOR, VERTEX_THREE_VECTOR_FULL };"),
+        ("rmul(ru, rget(l, j))), 2.0f));\n    for (int j = 0; j < 4; j++) rput(out, j, o[j]);\n}\n",
+         "rmul(ru, rget(l, j))), 2.0f));\n    for (int j = 0; j < 4; j++) rput(out, j, o[j]);\n}\n" + THREE_VECTOR_FULL_MSL),
+    ],
+    "uirvm.metal": [
+        ("UIR_REDUCE,\n    UIR_END = 31", "UIR_REDUCE,\n    UIR_V_THREE_VECTOR_FULL,\n    UIR_END = 31"),
+        (THREE_VECTOR_CALL, THREE_VECTOR_FULL_CALL),
+        ("    default: vertex_row(g, a, w, acc, UIR_V_THREE_VECTOR, 4, 4, 4); break;\n",
+         "    case UIR_V_THREE_VECTOR_FULL: vertex_row(g, a, w, acc, UIR_V_THREE_VECTOR_FULL, 4, 4, 4); break;\n"
+         "    default: vertex_row(g, a, w, acc, UIR_V_THREE_VECTOR, 4, 4, 4); break;\n"),
+        ("        if (op <= UIR_V_THREE_VECTOR) {", "        if (op <= UIR_V_THREE_VECTOR || op == UIR_V_THREE_VECTOR_FULL) {"),
+    ],
+    "uirstraight.metal": [(THREE_VECTOR_CALL, THREE_VECTOR_FULL_CALL)],
+}
+
+
+def uses_three_vector_full(prog: Lowered) -> bool:
+    return any(op.op == Opcode.V_THREE_VECTOR_FULL for op in prog.ops)
+
+
+def _metal_text(name: str, prog: Lowered) -> str:
+    """c/metal/<name>'s text for `prog`: with the complete three-gluon vertex when it uses it"""
+    text = _source_file(name)
+    if not uses_three_vector_full(prog):
+        return text
+    for (old, new) in THREE_VECTOR_FULL_HOOKS.get(name, ()):
+        if text.count(old) != 1:
+            raise CompileError(f"c/metal/{name}: the three_vector_full hook's text found {text.count(old)} times")
+        text = text.replace(old, new)
+    return text
+
+
 def metal_source(prog: Lowered, straight_rows: bool = False) -> str:
     """runner.metal: the whole source of the program (straight_rows: UIR_STRAIGHT, its rows as
     straight-line code after the stubs: uirstraight.metal and compile_straight.py's function)"""
@@ -168,7 +228,8 @@ def metal_source(prog: Lowered, straight_rows: bool = False) -> str:
         out.append("#define UIR_STRAIGHT 1\n")
     for f in METAL_SOURCES:
         out.append(f"\n// ---- c/metal/{f} ----\n")
-        out.append(_straight_hook(_source_file(f)) if straight_rows and f == "uirvm.metal" else _source_file(f))
+        text = _metal_text(f, prog)
+        out.append(_straight_hook(text) if straight_rows and f == "uirvm.metal" else text)
     out.append("\n// ---- the program's kernels (kernel_msl.jl) and stubs ----\n")
     for k in used_kernels(prog):
         out.append(kernel_msl(k.name, k.mir) + "\n")
@@ -176,7 +237,7 @@ def metal_source(prog: Lowered, straight_rows: bool = False) -> str:
     if straight_rows:
         from .compile_straight import straight_rows as rows_msl
         out.append("\n// ---- c/metal/uirstraight.metal ----\n")
-        out.append(_source_file("uirstraight.metal"))
+        out.append(_metal_text("uirstraight.metal", prog))
         out.append("\n// ---- the rows as straight-line code (compile_straight.py) ----\n")
         out.append(rows_msl(prog, metal=True))
     return "".join(out)

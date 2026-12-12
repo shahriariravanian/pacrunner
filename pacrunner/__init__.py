@@ -8,7 +8,7 @@ for MadGraph7 and MadSpace. Two layers:
     Artifact/SubProcess.stock(), or PacRunner's build, .compile(); in an output, Provider.run:
     generate_events on it) and Runtime, the one callable for any UMAMI matrix element (one channel of
     a provider);
-  - the modules beneath it: pacrunner.uir (the recurrence export read into UIR v0.8 programs, the
+  - the modules beneath it: pacrunner.uir (the recurrence export read into UIR v0.9 programs, the
     passes, the encoding), pacrunner.kernels (the symjit kernels' MIR and C), pacrunner.codegen (a
     program as C) and pacrunner.umami (the UMAMI libraries; also `python -m pacrunner.umami`).
 

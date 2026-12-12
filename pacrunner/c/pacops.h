@@ -37,7 +37,7 @@ enum { MODE_SET = 0, MODE_ADD = 1 };                        /* "=", "+=" */
 enum { FAMILY_SCALAR, FAMILY_WEYL, FAMILY_DIRAC, FAMILY_VECTOR };
 enum { PARTICLE = 0, ANTIPARTICLE = 1 };                   /* orientation */
 enum { VERTEX_WEYL_VECTOR_A, VERTEX_WEYL_VECTOR_B, VERTEX_TENSOR_VECTOR, VERTEX_VECTOR_WEDGE,
-       VERTEX_THREE_VECTOR };
+       VERTEX_THREE_VECTOR, VERTEX_THREE_VECTOR_FULL };
 enum { PROPAGATOR_WEYL_A, PROPAGATOR_WEYL_B, PROPAGATOR_VECTOR };
 
 /* ---- complex arithmetic, as Julia's Complex{Float64} (no fma) ---- */
@@ -141,7 +141,7 @@ PAC_FN int wavefunction(double *out, int family, int orientation, const double *
 /* a source current: factor × its wavefunction; returns its components */
 PAC_FN int source(double *out, int family, int orientation, const double *k, int h, int ch, double mass,
            const double *factor);
-/* an embedded source (UIR v0.8): for each of its n entries, out[components[e]] = factors[e] × the
+/* an embedded source (UIR v0.9): for each of its n entries, out[components[e]] = factors[e] × the
  * wavefunction's component waves[e], or 0 when waves[e] < 0 (factors: (re, im) pairs) */
 PAC_FN void source_embedded(double *out, int family, int orientation, const double *k, int h, int ch, double mass,
                      const int *components, const int *waves, const double *factors, int n);
@@ -153,7 +153,9 @@ PAC_FN void vertex_tensor_vector(pac_real *out, const pac_real *l, const pac_rea
 PAC_FN void vertex_vector_wedge(pac_real *out, const pac_real *l, const pac_real *r);    /* vector, vector → tensor */
 PAC_FN void vertex_three_vector(pac_real *out, const pac_real *l, const pac_real *r, const pac_real *u,
                          const pac_real *v);                                  /* vector, vector → vector */
-/* the vertex instruction: out[j] (mode)= o[j] × (coupling × factor); u, v unused but by three_vector
+PAC_FN void vertex_three_vector_full(pac_real *out, const pac_real *l, const pac_real *r, const pac_real *u,
+                              const pac_real *v);                             /* vector, vector → vector */
+/* the vertex instruction: out[j] (mode)= o[j] × (coupling × factor); u, v unused but by the three-vector vertices
  * (the straight-line runner's: the double build only) */
 #ifndef PAC_MIXED
 PAC_FN void vertex(double *out, int type, int mode, const double *l, const double *r, const double *u,
@@ -186,7 +188,7 @@ int kernel_call(symjit_kernel fn, double *output, int outputs, double *input, in
 PAC_FN void kernel_store(double *out, const double *values, const int *outputs, int pairs, int direct,
                   int mode, const double *factor);
 
-/* ---- copy, scatter (UIR v0.8: RustiCol's certified reuse and fanout) ---- */
+/* ---- copy, scatter (UIR v0.9: RustiCol's certified reuse and fanout) ---- */
 /* out[j] = src[j] × factor (value first), j < n; a zero factor writes 0 */
 PAC_FN void copy_row(pac_real *out, const pac_real *src, int n, const pac_real *factor);
 /* out[j] (mode)= src[j] × factor with RustiCol's fanout shortcuts (a real factor: ±1 copies or

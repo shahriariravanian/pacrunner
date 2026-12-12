@@ -10,22 +10,95 @@
 
 PAC_FN void scalar(double *out) { put(out, 0, cx(1.0, 0.0)); }
 
+/* ---- hypot and the near-axis light-cone forms (wavefunctions.rs, since MadGraph7 dbcca73194) ----
+ * pac_hypot is glibc's hypot (2.35 on: Borges' corrected sqrt(ax² + ay²) without fma, power-of-two
+ * scaling at the ends of the range), which Rust's f64::hypot calls on Linux: the same bits from every
+ * C compiler and from nvcc --fmad=false, and the SIMD library's (simd/library.py, _hypot). On purpose on every
+ * platform: macOS's hypot (Rust's there) differs in the last bit for ~11% of arguments, so on a Mac the near-axis
+ * sources can differ from the stock library's in the last bits, but every pacrunner device agrees bit for bit. */
+
+PAC_FN static double hypot_kernel(double ax, double ay)
+{
+    double h = sqrt(ax * ax + ay * ay), t1, t2;
+    if (h <= 2.0 * ay) {
+        double delta = h - ay;
+        t1 = ax * (2.0 * delta - ax);
+        t2 = (delta - 2.0 * (ax - ay)) * delta;
+    } else {
+        double delta = h - ax;
+        t1 = 2.0 * delta * (ax - 2.0 * ay);
+        t2 = (4.0 * delta - ay) * ay + delta * delta;
+    }
+    return h - (t1 + t2) / (2.0 * h);
+}
+
+PAC_FN static double pac_hypot(double x, double y)
+{
+    double ax = fabs(x), ay = fabs(y);
+    if (ax < ay) { double t = ax; ax = ay; ay = t; }
+    if (ay * 0x1p54 <= ax) return ax + ay;                     /* also ay = 0 */
+    double m = ax > 0x1p511 ? 0x1p-600 : ay < 0x1p-500 ? 0x1p600 : 1.0;   /* exact scalings */
+    return hypot_kernel(ax * m, ay * m) / m;
+}
+
+/* RustiCol's LIGHT_CONE_CANCELLATION and LIGHT_CONE_AXIS_TILT: below |E| / 8 (within 28.96 degrees of
+ * the direction where E + pz cancels) the sources take the forms without the cancellation; a leg with
+ * pT <= 2^-500 |E| is on the axis. */
+#define LIGHT_CONE_CANCELLATION 0.125
+#define LIGHT_CONE_AXIS_TILT 0x1p-500
+
+/* massless_chi_near_axis: chi1 = root_sign pT / sqrt(|E - pz|), chi2 = (a, b) root_sign sqrt(|E - pz|) / pT */
+PAC_FN static void massless_near_axis(cplx *c1, cplx *c2, double E, double px, double py, double pz,
+                                      double root_sign, double a, double b, int h)
+{
+    double pt = pac_hypot(px, py);
+    if (pt <= LIGHT_CONE_AXIS_TILT * fabs(E)) {
+        *c1 = cx(0.0, 0.0);
+        *c2 = cx(-h * sqrt(2 * fabs(E)), 0.0);
+        return;
+    }
+    double root_q = sqrt(fabs(E - pz));
+    double reciprocal = root_sign * (root_q / pt);
+    *c1 = cx(root_sign * (pt / root_q), 0.0);
+    *c2 = cx(a * reciprocal, b * reciprocal);
+}
+
+/* ---- the light-cone pair (chi1, chi2) of the massless spinors ----
+ * a particle (anti = 0) or an antiparticle, E > 0 or E <= 0: the root's sign (+ for a particle with E > 0
+ * and an antiparticle with E <= 0), chi2's numerators (±h px, ∓py), the on-axis value along the axis where
+ * the light-cone sum vanishes, the direct sum above |E| / 8, the near-axis form below. */
+
+PAC_FN static void light_cone_pair(cplx *chi1, cplx *chi2, const double *k, int h, int anti)
+{
+    double E = k[0], px = k[1], py = k[2], pz = k[3];
+    int pos = E > 0, plus = pos == !anti;
+    double root_sign = plus ? 1.0 : -1.0;
+    double a = (anti ? -h : h) * px, b = plus ? -py : py;
+    double sum = pos ? E + pz : -(E + pz);
+    if (px == 0 && py == 0 && (pos ? pz < 0 : pz > 0)) {
+        *chi1 = cx(0.0, 0.0);
+        *chi2 = cx(-h * sqrt(2 * fabs(E)), 0.0);
+    } else if (sum >= LIGHT_CONE_CANCELLATION * fabs(E)) {
+        double s = sqrt(jmax(sum, 0.0));
+        if (!plus) s = -s;
+        *chi1 = cx(s, 0.0);
+        *chi2 = s == 0 ? cx(-h * sqrt(2 * fabs(E)), 0.0) : cx(a / s, b / s);
+    } else {
+        massless_near_axis(chi1, chi2, E, px, py, pz, root_sign, a, b, h);
+    }
+}
+
 /* ---- Weyl spinors (ext_quark_weyl_array, ext_antiquark_weyl_array) ---- */
 
 PAC_FN void weyl_particle(double *out, const double *k, int h, int ch)
 {
-    double E = k[0], px = k[1], py = k[2], pz = k[3];
-    if (E > 0) {
-        double s = px == 0 && py == 0 && pz < 0 ? 0.0 : sqrt(jmax(E + pz, 0.0));
-        cplx a = cx(s, 0.0);
-        cplx b = s == 0 ? cx(-h * sqrt(2 * E), 0.0) : cx(h * px / s, -py / s);
+    cplx a, b;
+    light_cone_pair(&a, &b, k, h, 0);
+    if (k[0] > 0) {
         if (h == +1 && ch == +1) put2(out, a, b);
         else if (h == -1 && ch == -1) put2(out, b, a);
         else put2(out, ZERO, ZERO);
     } else {
-        double s = px == 0 && py == 0 && pz > 0 ? 0.0 : -sqrt(jmax(-(E + pz), 0.0));
-        cplx a = cx(s, 0.0);
-        cplx b = s == 0 ? cx(-h * sqrt(2 * fabs(E)), 0.0) : cx(h * px / s, py / s);
         if (h == -1 && ch == +1) put2(out, a, b);
         else if (h == +1 && ch == -1) put2(out, b, a);
         else put2(out, ZERO, ZERO);
@@ -34,18 +107,13 @@ PAC_FN void weyl_particle(double *out, const double *k, int h, int ch)
 
 PAC_FN void weyl_antiparticle(double *out, const double *k, int h, int ch)
 {
-    double E = k[0], px = k[1], py = k[2], pz = k[3];
-    if (E > 0) {
-        double s = px == 0 && py == 0 && pz < 0 ? 0.0 : -sqrt(jmax(E + pz, 0.0));
-        cplx a = cx(s, 0.0);
-        cplx b = s == 0 ? cx(-h * sqrt(2 * E), 0.0) : cx(-h * px / s, py / s);
+    cplx a, b;
+    light_cone_pair(&a, &b, k, h, 1);
+    if (k[0] > 0) {
         if (h == +1 && ch == +1) put2(out, b, a);
         else if (h == -1 && ch == -1) put2(out, a, b);
         else put2(out, ZERO, ZERO);
     } else {
-        double s = px == 0 && py == 0 && pz > 0 ? 0.0 : sqrt(jmax(-(E + pz), 0.0));
-        cplx a = cx(s, 0.0);
-        cplx b = s == 0 ? cx(-h * sqrt(2 * fabs(E)), 0.0) : cx(-h * px / s, -py / s);
         if (h == -1 && ch == +1) put2(out, b, a);
         else if (h == +1 && ch == -1) put2(out, a, b);
         else put2(out, ZERO, ZERO);
@@ -56,17 +124,12 @@ PAC_FN void weyl_antiparticle(double *out, const double *k, int h, int ch)
 
 PAC_FN void quark_dirac(double *out, const double *k, int h)
 {
-    double E = k[0], px = k[1], py = k[2], pz = k[3];
-    if (E > 0) {
-        double s = px == 0 && py == 0 && pz < 0 ? 0.0 : sqrt(jmax(E + pz, 0.0));
-        cplx a = cx(s, 0.0);
-        cplx b = s == 0 ? cx(-h * sqrt(2 * E), 0.0) : cx(h * px / s, -py / s);
+    cplx a, b;
+    light_cone_pair(&a, &b, k, h, 0);
+    if (k[0] > 0) {
         if (h == +1) put4(out, a, b, ZERO, ZERO);
         else put4(out, ZERO, ZERO, b, a);
     } else {
-        double s = px == 0 && py == 0 && pz > 0 ? 0.0 : -sqrt(jmax(-(E + pz), 0.0));
-        cplx a = cx(s, 0.0);
-        cplx b = s == 0 ? cx(-h * sqrt(2 * fabs(E)), 0.0) : cx(h * px / s, py / s);
         if (h == -1) put4(out, a, b, ZERO, ZERO);
         else put4(out, ZERO, ZERO, b, a);
     }
@@ -74,17 +137,12 @@ PAC_FN void quark_dirac(double *out, const double *k, int h)
 
 PAC_FN void antiquark_dirac(double *out, const double *k, int h)
 {
-    double E = k[0], px = k[1], py = k[2], pz = k[3];
-    if (E > 0) {
-        double s = px == 0 && py == 0 && pz < 0 ? 0.0 : -sqrt(jmax(E + pz, 0.0));
-        cplx a = cx(s, 0.0);
-        cplx b = s == 0 ? cx(-h * sqrt(2 * E), 0.0) : cx(-h * px / s, py / s);
+    cplx a, b;
+    light_cone_pair(&a, &b, k, h, 1);
+    if (k[0] > 0) {
         if (h == -1) put4(out, ZERO, ZERO, a, b);
         else put4(out, b, a, ZERO, ZERO);
     } else {
-        double s = px == 0 && py == 0 && pz > 0 ? 0.0 : sqrt(jmax(-(E + pz), 0.0));
-        cplx a = cx(s, 0.0);
-        cplx b = s == 0 ? cx(-h * sqrt(2 * fabs(E)), 0.0) : cx(-h * px / s, -py / s);
         if (h == +1) put4(out, ZERO, ZERO, a, b);
         else put4(out, b, a, ZERO, ZERO);
     }
@@ -92,7 +150,8 @@ PAC_FN void antiquark_dirac(double *out, const double *k, int h)
 
 /* ---- Dirac spinors (ext_quark_dirac_massive, ext_antiquark_dirac_massive) ----
  * |mass| < 1e-8 falls back to the massless spinors. The two differ in nsf, the sign of py in chi2
- * and the order of the products; `anti` picks. */
+ * and the order of the products; `anti` picks. Near the axis where |p| + pz cancels (pp3 < pp / 8)
+ * massive_chi_near_axis; at rest (pp = 0) chi = (1, 0). */
 
 PAC_FN static void dirac_massive(double *out, const double *k, int h, double mass, int anti)
 {
@@ -109,9 +168,24 @@ PAC_FN static void dirac_massive(double *out, const double *k, int h, double mas
 
     double spx = E > 0 ? px : -px, spy = E > 0 ? py : -py, spz = E > 0 ? pz : -pz;
     double pp3 = jmax(pp + spz, 0.0);
-    cplx chi1 = pp == 0 ? cx(1.0, 0.0) : cx(sqrt(pp3 * 0.5 / pp), 0.0);
-    cplx chi2 = pp3 == 0 || pp == 0 ? cx(-(double)nh, 0.0)
-                                    : divr(cx(nh * spx, anti ? spy : -spy), sqrt(2.0 * pp * pp3));
+    cplx chi1, chi2;
+    if (pp != 0 && pp3 < LIGHT_CONE_CANCELLATION * pp) {          /* massive_chi_near_axis */
+        double pt = pac_hypot(spx, spy);
+        if (pt <= LIGHT_CONE_AXIS_TILT * pp) {
+            chi1 = cx(0.0, 0.0);
+            chi2 = cx(-(double)nh, 0.0);
+        } else {
+            double q = pp - spz;
+            double scale = sqrt(q / (2.0 * pp));
+            chi1 = cx(pt / sqrt(2.0 * pp * q), 0.0);
+            chi2 = cx(nh * (spx / pt) * scale, (anti ? 1.0 : -1.0) * (spy / pt) * scale);
+        }
+    } else {
+        chi1 = pp == 0 ? cx(1.0, 0.0) : cx(sqrt(pp3 * 0.5 / pp), 0.0);
+        chi2 = pp == 0 ? cx(0.0, 0.0)
+             : pp3 == 0 ? cx(-(double)nh, 0.0)
+                        : divr(cx(nh * spx, anti ? spy : -spy), sqrt(2.0 * pp * pp3));
+    }
 
     /* the quark's (upper, lower) weights; the antiquark's are swapped */
     double up1 = anti ? sf1 * omega2 : sf2 * omega1, lo1 = anti ? sf2 * omega1 : sf1 * omega2;
@@ -325,6 +399,24 @@ PAC_FN void vertex_three_vector(pac_real *out, const pac_real *l, const pac_real
     for (int j = 0; j < 4; j++) rput(out, j, o[j]);
 }
 
+/* the complete colour-ordered three-gluon vertex (RustiCol's color-ordered-three-vector-full, with its
+ * longitudinal terms; three_vector is its transverse part), in RustiCol's order:
+ * o[j] = (l·r)(u[j] - v[j]) + ((l·(u + 2v)) r[j] - (r·(2u + v)) l[j]) */
+PAC_FN void vertex_three_vector_full(pac_real *out, const pac_real *l, const pac_real *r, const pac_real *u,
+                                     const pac_real *v)
+{
+    pac_real wl[4], wr[4];
+    for (int j = 0; j < 4; j++) {
+        wl[j] = u[j] + 2 * v[j];
+        wr[j] = 2 * u[j] + v[j];
+    }
+    rcplx lr = dot(l, r), lw = dot_real(l, wl), rw = dot_real(r, wr);
+    rcplx o[4];
+    for (int j = 0; j < 4; j++)
+        o[j] = radd(rmulr(lr, u[j] - v[j]), rsub(rmul(lw, rget(r, j)), rmul(rw, rget(l, j))));
+    for (int j = 0; j < 4; j++) rput(out, j, o[j]);
+}
+
 #ifndef PAC_MIXED
 /* the vertex instruction: out[j] (mode)= o[j] × (coupling × factor) */
 PAC_FN void vertex(double *out, int type, int mode, const double *l, const double *r, const double *u,
@@ -338,6 +430,7 @@ PAC_FN void vertex(double *out, int type, int mode, const double *l, const doubl
     case VERTEX_TENSOR_VECTOR: vertex_tensor_vector(o, l, r); n = 4; break;
     case VERTEX_VECTOR_WEDGE: vertex_vector_wedge(o, l, r); n = 6; break;
     case VERTEX_THREE_VECTOR: vertex_three_vector(o, l, r, u, v); n = 4; break;
+    case VERTEX_THREE_VECTOR_FULL: vertex_three_vector_full(o, l, r, u, v); n = 4; break;
     default: return;
     }
     cplx s = mul(get(coupling, 0), get(factor, 0));

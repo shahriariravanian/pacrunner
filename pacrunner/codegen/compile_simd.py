@@ -42,14 +42,33 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from ..simd import library
-from ..uir import (InputKind, Lowered, Opcode, PhysicalType, is_kernel, is_propagator, is_vertex, source_fields,
-                   validate)
+from ..uir import (InputKind, Lowered, Opcode, PhysicalType, is_kernel, is_propagator, is_vertex, reads_momenta,
+                   source_fields, validate)
 from .common import ArenaIndex, CompileError, cstring
 
 SQH = math.sqrt(0.5)
+
+
+def source_constants(mass, h, anti) -> dict:
+    """the constant inputs of a wave fragment (simd/library.py) for a source of this mass, helicity h and
+    particle (anti: antiparticle): every name any wave fragment reads"""
+    ins = {"zero": 0.0, "one": 1.0, "two": 2.0, "half": 0.5, "sqh": SQH, "-sqh": -SQH, "mass": mass,
+           "h": float(h), "-h": float(-h), "four": 4.0, "eighth": 0.125, "2^54": 2.0 ** 54,
+           "2^511": 2.0 ** 511, "2^-500": 2.0 ** -500, "2^-600": 2.0 ** -600, "2^600": 2.0 ** 600}
+    for tag, sign in (("+", 1), ("-", -1)):
+        hh = sign * h        # gluon: hel = h for E > 0, -h else; massive vector: -k, -h for E < 0
+        ins.update({f"hel{tag}": float(hh), f"-hel{tag}": -float(hh), f"nsvahl{tag}": float(abs(hh)),
+                    f"-nsvahl{tag}": -float(abs(hh)), f"hel0{tag}": 1.0 - abs(float(hh))})
+        nsf = (-1 if tag == "+" else 1) if anti else (1 if tag == "+" else -1)
+        nh = nsf * h
+        ins.update({f"sf1{tag}": (1 + nsf + (1 - nsf) * nh) * 0.5, f"sf2{tag}": (1 + nsf - (1 - nsf) * nh) * 0.5,
+                    f"nh{tag}": float(nh), f"-nh{tag}": -float(nh)})
+    return ins
+
+
 VERTEX = {Opcode.V_WEYL_VECTOR_A: "weyl_vector_a", Opcode.V_WEYL_VECTOR_B: "weyl_vector_b",
           Opcode.V_TENSOR_VECTOR: "tensor_vector", Opcode.V_VECTOR_WEDGE: "vector_wedge",
-          Opcode.V_THREE_VECTOR: "three_vector"}
+          Opcode.V_THREE_VECTOR: "three_vector", Opcode.V_THREE_VECTOR_FULL: "three_vector_full"}
 PROPAGATOR = {Opcode.P_WEYL_A: "weyl_a", Opcode.P_WEYL_B: "weyl_b", Opcode.P_VECTOR: "vector"}
 READS = {"Load", "LoadMath", "LoadComplex"}
 WRITES = {"Save", "SaveComplex"}
@@ -467,7 +486,7 @@ class Assembler:
             ins = {**self.current_inputs("l", op.l, nl), **self.current_inputs("r", op.r, nr)}
             s = cmul(p.scales[op.t], p.factors[op.x])
             ins["s.re"], ins["s.im"] = s.real, s.imag
-            if o == Opcode.V_THREE_VECTOR:
+            if reads_momenta(o):
                 fu, fv = p.edge_form(op.l), p.edge_form(op.r)
                 for j in range(4):
                     ins[f"u{j}"], ins[f"v{j}"] = self.form(fu, j), self.form(fv, j)
@@ -597,16 +616,7 @@ class Assembler:
         else:
             fd = p.edge_form(op.d)
             ins = {f"k{j}": self.form(fd, j) for j in range(4)}
-            ins.update({"zero": 0.0, "one": 1.0, "two": 2.0, "half": 0.5, "sqh": SQH, "-sqh": -SQH, "mass": mass,
-                        "h": float(h), "-h": float(-h)})
-            for tag, sign in (("+", 1), ("-", -1)):
-                hh = sign * h        # gluon: hel = h for E > 0, -h else; massive vector: -k, -h for E < 0
-                ins.update({f"hel{tag}": float(hh), f"-hel{tag}": -float(hh), f"nsvahl{tag}": float(abs(hh)),
-                            f"-nsvahl{tag}": -float(abs(hh)), f"hel0{tag}": 1.0 - abs(float(hh))})
-                nsf = (-1 if tag == "+" else 1) if anti else (1 if tag == "+" else -1)
-                nh = nsf * h
-                ins.update({f"sf1{tag}": (1 + nsf + (1 - nsf) * nh) * 0.5, f"sf2{tag}": (1 + nsf - (1 - nsf) * nh) * 0.5,
-                            f"nh{tag}": float(nh), f"-nh{tag}": -float(nh)})
+            ins.update(source_constants(mass, h, anti))
             names = self.frag(name)["inputs"]
             w = [("scratch", j) for j in range(2 * n)]
             self.scratch_used = max(self.scratch_used, 2 * n)

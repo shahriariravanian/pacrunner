@@ -7,7 +7,7 @@ from __future__ import annotations
 import struct
 from typing import Hashable, Optional
 
-from .types import (TYPE_COMPONENTS, LOp, Lowered, Opcode, PhysicalType, InputKind, is_kernel, is_propagator, is_vertex,
+from .types import (TYPE_COMPONENTS, LOp, Lowered, Opcode, PhysicalType, InputKind, is_kernel, is_propagator, is_vertex, reads_momenta,
                     no_destination, overlaps, source_fields)
 
 O, T = Opcode, PhysicalType
@@ -19,6 +19,7 @@ VERTEX_OPS = {
     "tensor_vector": (O.V_TENSOR_VECTOR, T.TENSOR, T.VECTOR, T.VECTOR),
     "vector_wedge": (O.V_VECTOR_WEDGE, T.VECTOR, T.VECTOR, T.TENSOR),
     "three_vector": (O.V_THREE_VECTOR, T.VECTOR, T.VECTOR, T.VECTOR),
+    "three_vector_full": (O.V_THREE_VECTOR_FULL, T.VECTOR, T.VECTOR, T.VECTOR),
 }
 # propagator type → (opcode, the current's type)
 PROPAGATOR_OPS = {"weyl_a": (O.P_WEYL_A, T.WEYL), "weyl_b": (O.P_WEYL_B, T.WEYL), "vector": (O.P_VECTOR, T.VECTOR)}
@@ -164,7 +165,7 @@ def _vertex_problems(out: list[str], l: Lowered, op: LOp, at: str, open_: Option
         have = l.edge_layout(e).type
         if have != t:
             out.append(f"{at}: {what} is {cname(l.edge_current(e))}, a {have.name}, not a {t.name}")
-    if op.op == O.V_THREE_VECTOR and (l.edge_form(op.l) is None or l.edge_form(op.r) is None):
+    if reads_momenta(op.op) and (l.edge_form(op.l) is None or l.edge_form(op.r) is None):
         out.append(f"{at}: an operand without a momentum")
     if not _inrange(op.t, len(l.scales)):
         out.append(f"{at}: no coupling {op.t}")

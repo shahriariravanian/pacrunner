@@ -22,16 +22,17 @@ from __future__ import annotations
 
 import os
 
-from ..uir import Lowered, Opcode, PhysicalType, describe, is_kernel, source_fields
+from ..uir import Lowered, Opcode, PhysicalType, describe, is_kernel, reads_momenta, source_fields
 from .common import CompileError
 from .compile_vm import VM_MAX_COMPONENTS, firsts
 
 # the vertex opcodes' shapes (uirvm.c's run_vertex): components of l, r and the output
 VERTEX_SHAPE = {Opcode.V_WEYL_VECTOR_A: (2, 4, 2), Opcode.V_WEYL_VECTOR_B: (2, 4, 2), Opcode.V_TENSOR_VECTOR: (6, 4, 4),
-                Opcode.V_VECTOR_WEDGE: (4, 4, 6), Opcode.V_THREE_VECTOR: (4, 4, 4)}
+                Opcode.V_VECTOR_WEDGE: (4, 4, 6), Opcode.V_THREE_VECTOR: (4, 4, 4),
+                Opcode.V_THREE_VECTOR_FULL: (4, 4, 4)}
 VERTEX_NAME = {Opcode.V_WEYL_VECTOR_A: "UIR_V_WEYL_VECTOR_A", Opcode.V_WEYL_VECTOR_B: "UIR_V_WEYL_VECTOR_B",
                Opcode.V_TENSOR_VECTOR: "UIR_V_TENSOR_VECTOR", Opcode.V_VECTOR_WEDGE: "UIR_V_VECTOR_WEDGE",
-               Opcode.V_THREE_VECTOR: "UIR_V_THREE_VECTOR"}
+               Opcode.V_THREE_VECTOR: "UIR_V_THREE_VECTOR", Opcode.V_THREE_VECTOR_FULL: "UIR_V_THREE_VECTOR_FULL"}
 # the propagators: pacops' type and the current's components (uirvm.c's run_propagator)
 PROPAGATOR = {Opcode.P_WEYL_A: ("PROPAGATOR_WEYL_A", 2), Opcode.P_WEYL_B: ("PROPAGATOR_WEYL_B", 2),
               Opcode.P_VECTOR: ("PROPAGATOR_VECTOR", 4)}
@@ -75,7 +76,7 @@ def row_calls(prog: Lowered, metal: bool = False) -> list[tuple[list[str], bool]
         open_after = False
         if o in VERTEX_SHAPE:
             (nl, nr, n) = VERTEX_SHAPE[o]
-            three = o == Opcode.V_THREE_VECTOR
+            three = reads_momenta(o)
             out.append(f"s_vertex(g, a, acc, {VERTEX_NAME[o]}, {nl}, {nr}, {n}, {start(op.l)}u, {start(op.r)}u, "
                        f"{start(op.d)}u, {form(op.l) if three else 0}u, {form(op.r) if three else 0}u, {op.t}u, {op.x}u, "
                        f"{int(op.first)}, {int(op.set)}, {int(op.last)});")

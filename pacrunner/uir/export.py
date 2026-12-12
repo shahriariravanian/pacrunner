@@ -6,7 +6,7 @@ process-group member or alias: its representative's rows with its own crossing, 
 helicity labels); `recurrence_references(path)` the reference values the file holds
 (`--reference-points`).
 
-The mapping (export → UIR v0.8):
+The mapping (export → UIR v0.9):
   currents  the producer's layout is kept (fixed_layout): a Lowered current is a range of the
             export's component offsets, (offset, components, type), made for the rows that address
             it; ranges of different currents may overlap, as the producer's storage reuse does. Its
@@ -36,7 +36,7 @@ from os import PathLike
 from typing import Optional, Union
 
 from .types import (TYPE_COMPONENTS, UIR_VERSION, Form, InputKind, Kernel, KernelInput, LCurrent, LEdge, LOp, Lowered,
-                    LStub, Opcode, PhysicalType, no_destination, operand_edges, source_op)
+                    LStub, Opcode, PhysicalType, no_destination, operand_edges, reads_momenta, source_op)
 from .validate import FAMILY_TYPES, PROPAGATOR_OPS, VERTEX_OPS, Table, complex_key, float_key, validate
 
 EXPORT_SCHEMA = 2
@@ -49,6 +49,7 @@ EXPORT_VERTICES = {
     "rusticol.recurrence-intrinsic.antisymmetric-tensor-vector.v1": "tensor_vector",
     "rusticol.recurrence-intrinsic.vector-wedge-vector.v1": "vector_wedge",
     "rusticol.recurrence-intrinsic.color-ordered-three-vector.v1": "three_vector",
+    "rusticol.recurrence-intrinsic.color-ordered-three-vector-full.v1": "three_vector_full",
 }
 EXPORT_PROPAGATORS = {
     "rusticol.recurrence-intrinsic.weyl-propagator-a.v1": "weyl_a",
@@ -245,7 +246,7 @@ def _import_vertex(b: _Builder, i) -> None:
     if name is None:
         raise ExportError(f"vertex {i['vertex']}")
     (opc, tl, tr, tout) = VERTEX_OPS[name]
-    reads = opc == Opcode.V_THREE_VECTOR
+    reads = reads_momenta(opc)
     if i["right"] is None:
         raise ExportError(f"vertex {i['vertex']} without a right operand")
     l = b.want(i["left"], TYPE_COMPONENTS[tl], tl, _form_of(i["left_momentum"]) if reads else None)

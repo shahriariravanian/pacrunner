@@ -1,4 +1,4 @@
-"""encode(l) -> Encoded: the device form of UIR v0.8 (design doc, "The 8-byte encoding"), pac-julia's
+"""encode(l) -> Encoded: the device form of UIR v0.9 (design doc, "The 8-byte encoding"), pac-julia's
 src/encode.jl: one stream of 64-bit words, the rows in order (SOURCE rows among them), then one END;
 and the edge table as 32-bit entries. The other tables (scales, factors, component-factor lists,
 embeddings, stubs, scale sets, binding instances, forms, weights) are the Lowered's.
@@ -9,7 +9,7 @@ Word 0 of a row (no field crosses bit 32, so each half decodes with 32-bit bit-f
   bits 0-4 op, 5 EXT (word 1 follows), 6 SET, 7 FIRST, 8 LAST,
   9-21 D (13), 22-31 T (10), 32-44 L (13), 45-57 R (13), 32-47 N (16, on L and R's bits), 58-63 X (6)
 Word 1 of a wide row (EXT), each field's high bits:
-  bit 0 EXT (another word: none in v0.8), 1-7 D (+7 → 20), 8-14 L (+7), 15-21 R (+7),
+  bit 0 EXT (another word: none in v0.9), 1-7 D (+7 → 20), 8-14 L (+7), 15-21 R (+7),
   22-27 T (+6 → 16), 8-23 N (+16 → 32, on L and R's bits), 32-41 X (+10 → 16)
 A row is wide when one of its values does not fit word 0 (an index ≥ 2^width − 1, all ones being none).
 
@@ -35,7 +35,7 @@ from .validate import validate
 
 
 class EncodeError(ValueError):
-    """a Lowered that does not fit UIR v0.8's encoding"""
+    """a Lowered that does not fit UIR v0.9's encoding"""
 
 
 @dataclass(frozen=True)
@@ -115,7 +115,7 @@ def _encode_row(words: list[int], op: LOp) -> None:
     fs = fields(op.op)
     for (s, f, index) in fs:
         if not _fits(getattr(op, s), index, f, True):
-            raise EncodeError(f"{op.op.name}: {s} = {getattr(op, s)} does not fit UIR v0.8")
+            raise EncodeError(f"{op.op.name}: {s} = {getattr(op, s)} does not fit UIR v0.9")
     for s in ("d", "t", "l", "r", "n", "x"):
         if getattr(op, s) is not None and all(s != name for (name, _, _) in fs):
             raise EncodeError(f"{op.op.name}: {s} = {getattr(op, s)} is not one of its fields")
@@ -139,7 +139,7 @@ def _decode_row(words: Sequence[int], k: int) -> tuple[LOp, int]:
     wide = w0 & EXT != 0
     w1 = words[k + 1] if wide else 0
     if wide and w1 & 1:
-        raise EncodeError(f"row at word {k}: a third word (not in UIR v0.8)")
+        raise EncodeError(f"row at word {k}: a third word (not in UIR v0.9)")
     vals = {}
     for (s, f, index) in fields(op):
         v = (w0 >> f.shift) & _mask(f.width)
@@ -157,9 +157,9 @@ def encode_edge(l: Lowered, e: int) -> int:
     c = l.edge_layout(e)
     f = l.edges[e].form
     if not (c.start % 2 == 0 and c.start // 2 < 2 ** 15):
-        raise EncodeError(f"edge {e}: start plane {c.start} does not fit UIR v0.8")
+        raise EncodeError(f"edge {e}: start plane {c.start} does not fit UIR v0.9")
     if not (f is None or f < EDGE_NOFORM):
-        raise EncodeError(f"edge {e}: form {f} does not fit UIR v0.8")
+        raise EncodeError(f"edge {e}: form {f} does not fit UIR v0.9")
     if not c.components < 16:
         raise EncodeError(f"edge {e}: {c.components} components")
     form = EDGE_NOFORM if f is None else f

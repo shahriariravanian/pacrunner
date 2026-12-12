@@ -136,6 +136,13 @@ class Frag:
 
     def __init__(self):
         self.names = []
+        self.lets = []       # the hidden temporaries (__t<k>), in order
+
+    def let(self, tree):
+        """the value of `tree` as a hidden temporary: computed once (symjit's CSE does not share subtrees
+        under a select), the arithmetic unchanged"""
+        self.lets.append(tree)
+        return {"type": "Var", "name": f"__t{len(self.lets) - 1}"}
 
     def real(self, name):
         if name in self.names:
@@ -162,8 +169,9 @@ def _dot(a, b):
 
 VERTICES = {   # kind: (l components, r components, out components)
     "weyl_vector_a": (2, 4, 2), "weyl_vector_b": (2, 4, 2), "tensor_vector": (6, 4, 4),
-    "vector_wedge": (4, 4, 6), "three_vector": (4, 4, 4),
+    "vector_wedge": (4, 4, 6), "three_vector": (4, 4, 4), "three_vector_full": (4, 4, 4),
 }
+THREE_VECTORS = ("three_vector", "three_vector_full")   # the vertices that read the momenta u, v (and take two)
 
 
 def _vertex_o(kind, l, r, u, v, two):
@@ -192,6 +200,11 @@ def _vertex_o(kind, l, r, u, v, two):
     if kind == "three_vector":
         lr, lv, ru = _dot(l, r), _dot(l, v), _dot(r, u)
         return [lr * S(u[j], v[j]) + (lv * r[j] - ru * l[j]) * two for j in range(4)]
+    if kind == "three_vector_full":
+        wl = [A(u[j], M(two, v[j])) for j in range(4)]   # u + 2v
+        wr = [A(M(two, u[j]), v[j]) for j in range(4)]   # 2u + v
+        lr, lw, rw = _dot(l, r), _dot(l, wl), _dot(r, wr)
+        return [lr * S(u[j], v[j]) + (lw * r[j] - rw * l[j]) for j in range(4)]
     raise KeyError(kind)
 
 
@@ -199,8 +212,8 @@ def vertex(kind, mode):
     nl, nr, no = VERTICES[kind]
     f = Frag()
     l, r = f.current("l", nl), f.current("r", nr)
-    u, v = (f.vec4("u"), f.vec4("v")) if kind == "three_vector" else (None, None)
-    two = f.real("two") if kind == "three_vector" else None
+    u, v = (f.vec4("u"), f.vec4("v")) if kind in THREE_VECTORS else (None, None)
+    two = f.real("two") if kind in THREE_VECTORS else None
     s = f.cplx("s")
     old = f.current("old", no) if mode == "add" else None
     o = _vertex_o(kind, l, r, u, v, two)
@@ -248,27 +261,47 @@ def closure(n):
 
 # ---- wavefunctions (bare) ------------------------------------------------------------------------------
 
+def _hypot(f, x, y):
+    """pacops' pac_hypot (glibc's hypot): Borges' corrected sqrt(ax² + ay²), its branches as selects"""
+    zero, one, two, four = f.real("zero"), f.real("one"), f.real("two"), f.real("four")
+    ax, ay = f.let(ABS(x)), f.let(ABS(y))
+    hi, lo = f.let(IF(LT(ax, ay), ay, ax)), f.let(IF(LT(ax, ay), ax, ay))
+    m = f.let(IF(GT(hi, f.real("2^511")), f.real("2^-600"), IF(LT(lo, f.real("2^-500")), f.real("2^600"), one)))
+    X, Y = f.let(M(hi, m)), f.let(M(lo, m))
+    h = f.let(SQ(A(M(X, X), M(Y, Y))))
+    d1 = f.let(S(h, Y))
+    t1 = A(M(X, S(M(two, d1), X)), M(S(d1, M(two, S(X, Y))), d1))
+    d2 = f.let(S(h, X))
+    t2 = A(M(M(two, d2), S(X, M(two, Y))), A(M(S(M(four, d2), Y), Y), M(d2, d2)))
+    k = S(h, D(IF(LE(h, M(two, Y)), t1, t2), M(two, h)))
+    return f.let(IF(LE(M(lo, f.real("2^54")), hi), A(hi, lo), D(k, m)))
+
+
 def _weyl_ab(f, anti):
     """(a, b) of weyl_particle (anti: weyl_antiparticle) for E > 0 and for E <= 0, as quark_dirac and
-    antiquark_dirac share them"""
+    antiquark_dirac share them: pacops' light_cone_pair (on the axis, the direct light-cone sum above |E| / 8,
+    the near-axis form below)"""
     E, px, py, pz = f.vec4("k")
     zero, two, hc, hm = f.real("zero"), f.real("two"), f.real("h"), f.real("-h")
+    eighth, tilt = f.real("eighth"), f.real("2^-500")
+    pt = _hypot(f, px, py)
     out = {}
     for pos in (True, False):
+        plus = pos != anti
+        sign = (lambda x: x) if plus else N
         axis = AND(EQ(px, 0), EQ(py, 0), LT(pz, 0) if pos else GT(pz, 0))
-        if pos:
-            root = SQ(jmax0(A(E, pz), zero))
-            big = M(hm, SQ(M(two, E)))
-        else:
-            root = SQ(jmax0(N(A(E, pz)), zero))
-            big = M(hm, SQ(M(two, ABS(E))))
-        sgn_root = (N(root) if anti else root) if pos else (root if anti else N(root))
-        s = IF(axis, zero, sgn_root)
-        if not anti:
-            other = (D(M(hc, px), s), D(N(py), s)) if pos else (D(M(hc, px), s), D(py, s))
-        else:
-            other = (D(M(hm, px), s), D(py, s)) if pos else (D(M(hm, px), s), D(N(py), s))
-        out[pos] = ((s, zero), sel(EQ(s, 0), (big, zero), other))
+        total = A(E, pz) if pos else N(A(E, pz))
+        big = M(hm, SQ(M(two, E))) if pos else M(hm, SQ(M(two, ABS(E))))
+        s = f.let(sign(SQ(jmax0(total, zero))))
+        a, b = (M(hm if anti else hc, px), N(py) if plus else py)
+        direct = GE(total, M(eighth, ABS(E)))
+        on_axis = LE(pt, M(tilt, ABS(E)))
+        root_q = f.let(SQ(ABS(S(E, pz))))
+        rec = f.let(sign(D(root_q, pt)))
+        chi1 = IF(axis, zero, IF(direct, s, IF(on_axis, zero, sign(D(pt, root_q)))))
+        far = sel(EQ(s, 0), (big, zero), (D(a, s), D(b, s)))
+        near = sel(on_axis, (big, zero), (M(a, rec), M(b, rec)))
+        out[pos] = ((chi1, zero), sel(axis, (big, zero), sel(direct, far, near)))
     return E, zero, out
 
 
@@ -310,7 +343,7 @@ def wave_dirac_massive(anti, h):
     f = Frag()
     E, px, py, pz = f.vec4("k")
     zero, one, half, two, mass = f.real("zero"), f.real("one"), f.real("half"), f.real("two"), f.real("mass")
-    pp = SQ(A(A(M(px, px), M(py, py)), M(pz, pz)))
+    pp = f.let(SQ(A(A(M(px, px), M(py, py)), M(pz, pz))))
     omega1 = SQ(A(ABS(E), pp))
     omega2 = D(mass, omega1)
     res = {}
@@ -320,10 +353,21 @@ def wave_dirac_massive(anti, h):
         nh = nsf * h
         sf1, sf2, nhc, mnh = f.real(f"sf1{tag}"), f.real(f"sf2{tag}"), f.real(f"nh{tag}"), f.real(f"-nh{tag}")
         spx, spy, spz = (px, py, pz) if pos else (N(px), N(py), N(pz))
-        pp3 = jmax0(A(pp, spz), zero)
+        pp3 = f.let(jmax0(A(pp, spz), zero))
         chi1 = sel(EQ(pp, 0), (one, zero), (SQ(D(M(pp3, half), pp)), zero))
         d = SQ(M(M(two, pp), pp3))
-        chi2 = sel(OR(EQ(pp3, 0), EQ(pp, 0)), (mnh, zero), (D(M(nhc, spx), d), D(spy if anti else N(spy), d)))
+        chi2 = sel(EQ(pp, 0), (zero, zero),
+                   sel(EQ(pp3, 0), (mnh, zero), (D(M(nhc, spx), d), D(spy if anti else N(spy), d))))
+        # massive_chi_near_axis: pp3 < pp / 8 (pp != 0)
+        pt = _hypot(f, spx, spy)
+        q = f.let(S(pp, spz))
+        scale = f.let(SQ(D(q, M(two, pp))))
+        on_axis = LE(pt, M(f.real("2^-500"), pp))
+        sy = D(spy, pt) if anti else N(D(spy, pt))
+        nchi1 = sel(on_axis, (zero, zero), (D(pt, SQ(M(M(two, pp), q))), zero))
+        nchi2 = sel(on_axis, (mnh, zero), (M(M(nhc, D(spx, pt)), scale), M(sy, scale)))
+        near = AND(NE(pp, 0), LT(pp3, M(f.real("eighth"), pp)))
+        chi1, chi2 = sel(near, nchi1, chi1), sel(near, nchi2, chi2)
         if anti:
             up1, lo1, up2, lo2 = M(sf1, omega2), M(sf2, omega1), M(sf1, omega1), M(sf2, omega2)
         else:
@@ -437,13 +481,17 @@ def compile_fragment(name):
     import symjit
     f, outs = build(name)
     syms = [sympy.Symbol(f"x{k}", real=True) for k in range(len(f.names))]
-    fn = symjit.compile_func(syms, outs, fastmath=False, use_threads=False, opt_level=2)
+    obs, nout = None, len(outs)
+    if f.lets:      # the hidden temporaries first, then the outputs (Mem n_in ..)
+        obs = [sympy.Symbol(f"__t{k}") for k in range(len(f.lets))] + [sympy.Symbol(f"${k}") for k in range(len(outs))]
+        outs = f.lets + outs
+    fn = symjit.compile_func(syms, outs, obs=obs, fastmath=False, use_threads=False, opt_level=2)
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         fn.dump(os.path.join(d, "f.json"), "json")
         app = json.loads(Path(d, "f.json").read_text())
     return {"format": FORMAT, "format_version": FORMAT_VERSION, "name": name, "symjit_version": app["symjit_version"],
-            "inputs": f.names, "outputs": len(outs), "count_stack": app["program"]["builder"]["count_stack"],
+            "inputs": f.names, "outputs": nout, "count_stack": app["program"]["builder"]["count_stack"],
             "consts": app["mir"]["consts"], "code": app["mir"]["code"]}, app["program"]["config"]
 
 

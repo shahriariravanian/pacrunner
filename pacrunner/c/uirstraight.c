@@ -20,7 +20,7 @@
 #endif
 
 /* a vertex row of opcode `op` (l nl components, r nr, writes n): l0, r0, d0 the plane starts, uf, vf
- * the operands' forms (three_vector), t its coupling scale, x its factor; vertex_row's sum */
+ * the operands' forms (the three-vector vertices), t its coupling scale, x its factor; vertex_row's sum */
 PAC_FN static UIR_INLINE void s_vertex(const uir_program *g, const uir_arena *a, acc_cplx *acc, uint32_t op, int nl,
                                        int nr, int n, uint32_t l0, uint32_t r0, uint32_t d0, uint32_t uf, uint32_t vf,
                                        uint32_t t, uint32_t x, int first, int set, int last)
@@ -37,7 +37,8 @@ PAC_FN static UIR_INLINE void s_vertex(const uir_program *g, const uir_arena *a,
         pac_real u[4], q[4];
         load_form_r(a, uf, u);
         load_form_r(a, vf, q);
-        vertex_three_vector(v, l, r, u, q);
+        if (op == UIR_V_THREE_VECTOR_FULL) vertex_three_vector_full(v, l, r, u, q);
+        else vertex_three_vector(v, l, r, u, q);
     }
     }
     rcplx s = rmul(rget(g->rscales, t), rget(g->rfactors, x));

@@ -19,14 +19,14 @@ from __future__ import annotations
 from typing import Optional
 
 from ..uir import (InputKind, KernelInput, LOp, Lowered, Opcode, PhysicalType, describe, is_kernel, is_propagator, is_vertex,
-                   source_fields, validate)
+                   reads_momenta, source_fields, validate)
 from .common import (ArenaIndex, CodeWriter, CompileError, Examples, check_examples, emit_kernels, lit, used_kernels,
                      write_beside)
 
 # pacops.h's names of the opcodes and source families
 C_VERTEX = {Opcode.V_WEYL_VECTOR_A: "VERTEX_WEYL_VECTOR_A", Opcode.V_WEYL_VECTOR_B: "VERTEX_WEYL_VECTOR_B",
             Opcode.V_TENSOR_VECTOR: "VERTEX_TENSOR_VECTOR", Opcode.V_VECTOR_WEDGE: "VERTEX_VECTOR_WEDGE",
-            Opcode.V_THREE_VECTOR: "VERTEX_THREE_VECTOR"}
+            Opcode.V_THREE_VECTOR: "VERTEX_THREE_VECTOR", Opcode.V_THREE_VECTOR_FULL: "VERTEX_THREE_VECTOR_FULL"}
 C_PROPAGATOR = {Opcode.P_WEYL_A: "PROPAGATOR_WEYL_A", Opcode.P_WEYL_B: "PROPAGATOR_WEYL_B", Opcode.P_VECTOR: "PROPAGATOR_VECTOR"}
 C_FAMILY = {PhysicalType.SCALAR: "FAMILY_SCALAR", PhysicalType.WEYL: "FAMILY_WEYL", PhysicalType.DIRAC: "FAMILY_DIRAC",
             PhysicalType.VECTOR: "FAMILY_VECTOR"}
@@ -188,7 +188,7 @@ def compile_op(w: CodeWriter, op: LOp, prog: Lowered, b: ArenaIndex) -> None:
 
     o = op.op
     if is_vertex(o):
-        (u, v) = (momentum(op.l), momentum(op.r)) if o == Opcode.V_THREE_VECTOR else ("NULL", "NULL")
+        (u, v) = (momentum(op.l), momentum(op.r)) if reads_momenta(o) else ("NULL", "NULL")
         w.emit(f"vertex({p(op.d)}, {C_VERTEX[o]}, {c_mode(op)}, {p(op.l)}, {p(op.r)}, {u}, {v}, "
                f"&{scale(op.t)}, &{factor(op.x)});")
     elif is_propagator(o):
