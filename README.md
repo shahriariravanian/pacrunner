@@ -28,8 +28,8 @@ generators and [MadGraph](https://github.com/MadGraphTeam/MadGraph7) ecosystem.
    ```
    `device="cuda"` does not need it (the matrix elements on the GPU, MadSpace on the CPU).
 4. Install PacRunner from PyPI: `python -m pip install pacrunner`, or `python -m pip install "pacrunner[cuda]"`
-   for the CUDA devices (it adds CuPy). numpy and symjit (2.29.3 or later) come with it; to use conda-forge's
-   symjit, install it first (`conda install -c conda-forge 'symjit>=2.29.3'`) and pip keeps it.
+   for the CUDA devices (it adds CuPy). numpy and symjit (2.29.5 or later) come with it; to use conda-forge's
+   symjit, install it first (`conda install -c conda-forge 'symjit>=2.29.5'`) and pip keeps it.
 5. Or, to work on PacRunner itself, install it from a clone, editable:
    `git clone https://github.com/shahriariravanian/pacrunner`, `cd pacrunner`, then `python -m pip install -e .`
    (the tests and the tutorial are in the clone, not in the PyPI package).
