@@ -160,18 +160,40 @@ def packed_mixed_c(prog: Lowered, lanes: int) -> str:
 
 
 def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
-    """the mixed packed VM's files in an interpreter folder (step 1 of SPLIT.md: the rows in C lane by lane,
-    the kernels in f64); returns (objects, flags) as add_packed"""
+    """the mixed packed VM's files in an interpreter folder (plans/uirvm-asm/SPLIT.md): kernel.h, runner.c's
+    mixed part (packed_mixed_c) and uir_stubs.inc (the f64 kernels inlined: inline_stub_mixed;
+    PACRUNNER_UIR_INLINE=0: none); returns (objects: none, the flags of the inlined stubs)"""
+    import os
+    import symjit
     from ..simd import elf
     folder = Path(folder)
     lanes = MIXED_LANES[isa]
+    codes = {}
+    flags, kbytes = [], 0
+    if os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0":
+        for stub in prog.stubs:               # the kernels symjit lists (no calls, as add_packed's)
+            k = stub.kernel
+            if k.name in codes:
+                continue
+            app = json.loads(symjit.mir_json(k.application, "json"))
+            try:
+                elf.no_relocations(app["mir"]["code"])
+            except elf.ObjectError:
+                continue
+            codes[k.name] = app
+        if codes:
+            text, kbytes, done = inline_stubs(prog, codes, isa, LANES[isa], folder, mixed=True)
+            if done:
+                kbytes = (kbytes + 63) // 64 * 64
+                (folder / "uir_stubs.inc").write_text(text)
+                flags = ["-DUIR_STUBS", f"-DUIR_STUBS_COUNT={len(prog.stubs)}", f"-DUIR_KSTACK_BYTES={kbytes}"]
     size = ArenaIndex.of(prog).size
     (folder / "kernel.h").write_text(elf.header("pac_kernel", lanes, 4 * prog.legs, prog.output_count(),
-                                                8 * size * lanes + STACK_MARGIN,
+                                                8 * size * lanes + kbytes + STACK_MARGIN,
                                                 f"the mixed UIR VM, {lanes} lanes"))
     with open(folder / "runner.c", "a", encoding="utf-8") as f:
         f.write(packed_mixed_c(prog, lanes))
-    return [], []
+    return [], flags
 
 
 def add_packed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
@@ -345,9 +367,125 @@ def inline_stub(s: int, stub, body: list[str], lanes: int) -> tuple[str, int]:
     return "\n".join(pre + body_text + post), stack_base + len(stack) * vw
 
 
-def inline_stubs(prog: Lowered, codes: dict, isa: str, lanes: int, folder) -> tuple[str, int, set]:
+def inline_stub_mixed(s: int, stub, body: list[str], klanes: int) -> tuple[str, int]:
+    """the mixed packed VM's stub s (uirvm_x64_mixed.S, plans/uirvm-asm/SPLIT.md): the f64 kernel's body (klanes
+    doubles, one vector: VW = 8 klanes bytes, the mixed VM's too) run on each half of the block in turn (esi
+    counts them; the body touches no other register than r13, rbx and rip, rewritten). Its inputs: a plane
+    component of L, R or D (floats) widened into the scratch area (r11) for the half; a form of L or R (doubles)
+    read where it is (r8, r9: the half's column); a scale or the factor a broadcast column. Its outputs as
+    uir_output (KERNEL_DIRECT: the pair, else mul(pair, factor); SET: =, else old + value; in double), each
+    rounded into its float half. rax, rcx, rdx: D's, L's and R's planes, moved by half a column (VW / 2) for
+    the second half, r8, r9 by VW. Returns (the text, the scratch bytes it uses)."""
+    vw = 8 * klanes
+    nin = len(stub.inputs)
+    plane_kinds = (InputKind.IN_L, InputKind.IN_R, InputKind.OUT)
+    consts = [j for j, i in enumerate(stub.inputs) if i.kind in (InputKind.SCALE, InputKind.FACTOR)]
+    planes = [j for j, i in enumerate(stub.inputs) if i.kind in plane_kinds]
+    slot_of = {j: k for k, j in enumerate(consts + planes)}
+    out_base = len(slot_of) * vw
+    stack_base = out_base + 2 * len(stub.outputs) * vw
+    stack = {}
+    bases = {"rax"}
+    base_of = {InputKind.IN_L: "rcx", InputKind.IN_R: "rdx", InputKind.OUT: "rax"}
+    for j in planes:
+        bases.add(base_of[stub.inputs[j].kind])
+
+    def rewrite(line):
+        operands = line.split(None, 1)[1] if " " in line else ""
+        if set(_GPR.findall(operands)) - {"r13", "rbx", "rip"} or ".insn" in line or line.startswith("."):
+            raise InlineError(f"the body uses another register or a directive: {line}")
+        first = operands.split(",")[0]
+
+        def sub(m):
+            off = int(m.group(2), 0) if m.group(2) else 0
+            slot, within = divmod(off, vw)
+            if m.group(1) == "rbx":
+                k = stack.setdefault(slot, len(stack))
+                return f"[r11 + {stack_base + k * vw + within}]"
+            if slot >= nin:
+                j = slot - nin
+                if j >= 2 * len(stub.outputs):
+                    raise InlineError(f"Mem {slot}: beyond the outputs")
+                return f"[r11 + {out_base + j * vw + within}]"
+            if m.group(0) in first:
+                raise InlineError(f"the body writes its input {slot}: {line}")
+            if slot in slot_of:
+                return f"[r11 + {slot_of[slot] * vw + within}]"
+            i = stub.inputs[slot]
+            reg = "r8" if i.kind == InputKind.MOMENTUM_U else "r9"
+            bases.add(reg)
+            return f"[{reg} + {2 * i.n * vw + within}]"   # form component n: 2 n VW (ld doubles = 2 VW)
+        return _MEM.sub(sub, line)
+
+    text = [l if l.endswith(":") else rewrite(l) for l in body]
+    pre = [f".Lstub_{s}:                             /* {stub.kernel.name}: the inlined f64 body, twice */",
+           "    lea r11, [rsp + F_KS + 63]",
+           "    and r11, -64",
+           "    FIELD_D eax", "    EDGE_PLANE rax, eax"]
+    if "rcx" in bases or "r8" in bases:
+        pre += ["    mov ecx, [rbx + 4]", "    and ecx, 0x1fff"]
+        if "r8" in bases:
+            pre += ["    mov r8d, [r15 + 4 * rcx]", "    shr r8d, 15", "    and r8d, 0xff", "    shl r8d, 3",
+                    "    imul r8, r13", "    add r8, [rsp + F_FORMS]"]
+        if "rcx" in bases:
+            pre += ["    EDGE_PLANE rcx, ecx"]
+    if "rdx" in bases or "r9" in bases:
+        pre += ["    mov edx, [rbx + 4]", "    shr edx, 13", "    and edx, 0x1fff"]
+        if "r9" in bases:
+            pre += ["    mov r9d, [r15 + 4 * rdx]", "    shr r9d, 15", "    and r9d, 0xff", "    shl r9d, 3",
+                    "    imul r9, r13", "    add r9, [rsp + F_FORMS]"]
+        if "rdx" in bases:
+            pre += ["    EDGE_PLANE rdx, edx"]
+    for j in consts:
+        i = stub.inputs[j]
+        if i.kind == InputKind.SCALE:          # g->scales[2 scaleset[n]] (double)
+            pre += [f"    mov r10d, [rdi + {4 * i.n}]", "    shl r10, 4", "    vbroadcastsd V(0), [rsi + r10]"]
+        else:                                  # the row's factor (re, im): g->factors (double)
+            pre += ["    mov r10d, [rbx + 4]", "    shr r10d, 26", "    shl r10d, 4", "    add r10, [rsp + F_FACTORS]",
+                    f"    vbroadcastsd V(0), [r10 + {8 * int(i.im)}]"]
+        pre += [f"    vmovapd [r11 + {slot_of[j] * vw}], V(0)"]
+    pre += ["    xor esi, esi", f".Lk{s}_half:"]
+    for j in planes:                           # the half's plane inputs, widened
+        i = stub.inputs[j]
+        pre += [f"    vmovups H(0), [{base_of[i.kind]} + {(2 * i.n + int(i.im)) * vw}]", "    vcvtps2pd V(0), H(0)",
+                f"    vmovapd [r11 + {slot_of[j] * vw}], V(0)"]
+    post = ["    mov r10d, [rbx]", "    and r10d, 31", "    cmp r10d, 12          /* KERNEL_DIRECT: the pairs as they are */",
+            f"    je .Lk{s}_store",
+            "    mov r10d, [rbx + 4]", "    shr r10d, 26", "    shl r10d, 4", "    add r10, [rsp + F_FACTORS]",
+            "    vbroadcastsd V(6), [r10]", "    vbroadcastsd V(7), [r10 + 8]"]
+    for n in range(len(stub.outputs)):         # pair x factor: mul(pair, f), in double
+        o = out_base + 2 * n * vw
+        post += [f"    vmovapd V(0), [r11 + {o}]", f"    vmovapd V(1), [r11 + {o + vw}]",
+                 "    vmulpd V(4), V(1), V(7)", "    vmulpd V(2), V(0), V(6)", "    vsubpd V(2), V(2), V(4)",
+                 "    vmulpd V(4), V(1), V(6)", "    vmulpd V(3), V(0), V(7)", "    vaddpd V(3), V(3), V(4)",
+                 f"    vmovapd [r11 + {o}], V(2)", f"    vmovapd [r11 + {o + vw}], V(3)"]
+    post += [f".Lk{s}_store:", "    test dword ptr [rbx], 0x40", f"    jnz .Lk{s}_set"]
+    for n, c in enumerate(stub.outputs):       # old + value, rounded
+        o = out_base + 2 * n * vw
+        for part in (0, 1):
+            dst = f"[rax + {(2 * c + part) * vw}]"
+            post += [f"    vmovups H(0), {dst}", "    vcvtps2pd V(0), H(0)", f"    vaddpd V(0), V(0), [r11 + {o + part * vw}]",
+                     "    vcvtpd2ps H(0), V(0)", f"    vmovups {dst}, H(0)"]
+    post += [f"    jmp .Lk{s}_next", f".Lk{s}_set:"]
+    for n, c in enumerate(stub.outputs):       # value, rounded
+        o = out_base + 2 * n * vw
+        for part in (0, 1):
+            post += [f"    vmovapd V(0), [r11 + {o + part * vw}]", "    vcvtpd2ps H(0), V(0)",
+                     f"    vmovups [rax + {(2 * c + part) * vw}], H(0)"]
+    post += [f".Lk{s}_next:"]
+    for reg in sorted(bases & {"rax", "rcx", "rdx"}):
+        post += [f"    add {reg}, {vw // 2}"]
+    for reg in sorted(bases & {"r8", "r9"}):
+        post += [f"    add {reg}, {vw}"]
+    post += ["    inc esi", "    cmp esi, 2", f"    jb .Lk{s}_half", "    jmp .Lnext", ""]
+    body_text = ["    " + l if not l.endswith(":") else l for l in text]
+    return "\n".join(pre + body_text + post), stack_base + len(stack) * vw
+
+
+def inline_stubs(prog: Lowered, codes: dict, isa: str, lanes: int, folder, mixed: bool = False) -> tuple[str, int, set]:
     """uir_stubs.inc: the stubs whose kernel (name -> its application in `codes`) symjit lists and that inline;
-    returns (the text, the scratch bytes, the stubs inlined)"""
+    returns (the text, the scratch bytes, the stubs inlined). mixed: the mixed packed VM's (inline_stub_mixed;
+    `lanes` the f64 kernel's)"""
     from .compile_simd import jit_listings
     parts, data, table, kbytes, done = [], [], [], 0, set()
     listings = {}                              # name -> (data lines, {stub: body lines})
@@ -367,7 +505,7 @@ def inline_stubs(prog: Lowered, codes: dict, isa: str, lanes: int, folder) -> tu
             table.append("    .long .Lkernel_c - .Lstubs_table")
             continue
         try:
-            text, nbytes = inline_stub(s, stub, listings[name][1][s], lanes)
+            text, nbytes = (inline_stub_mixed if mixed else inline_stub)(s, stub, listings[name][1][s], lanes)
         except InlineError:
             table.append("    .long .Lkernel_c - .Lstubs_table")
             continue

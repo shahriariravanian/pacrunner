@@ -15,8 +15,10 @@
  * and the scratch of the propagators and the three-vector vertices (k, u and v rounded to floats). Each lane computes uirvm.c's PAC_MIXED rows bit for bit: the same float
  * operations in the same order (rmul's products and sums, no contraction), the amplitudes' sums in double.
  *
- * Every row but SOURCE and the kernels here; those call uirvm.c's helpers, which run the C rows on each lane in
- * turn (the kernels in f64). The vertex sums are floats (PAC_MIXED without PAC_ACC64). */
+ * Every row but SOURCE and the kernels here; SOURCE calls uirvm.c's helper, which runs the C row on each lane in
+ * turn. A kernel row runs its stub inlined (UIR_STUBS: uir_stubs.inc, codegen/compile_vm_packed.py's
+ * inline_stub_mixed: symjit's f64 SIMD body on each half of the block), or the f64 C stub lane by lane. The vertex
+ * sums are floats (PAC_MIXED without PAC_ACC64). */
 
 #ifndef LANES
 #define LANES PAC_UIR_PACKED                    /* a library build: the C's -DPAC_UIR_PACKED */
@@ -69,7 +71,11 @@
     .equ F_N, F_K + 4 * VW              /* and its (float) 1 / (k.k) */
     .equ F_U, F_N + VW                  /* a three-vector vertex's forms rounded to floats: 4 vectors each */
     .equ F_V, F_U + 4 * VW
-    .equ FRAME, F_V + 4 * VW + 64           /* 8 (return) + 48 (6 pushes) + FRAME: 16-byte aligned */
+#ifndef UIR_KSTACK_BYTES
+#define UIR_KSTACK_BYTES 0              /* the inlined kernels' scratch (uir_stubs.inc; a multiple of 64) */
+#endif
+    .equ F_KS, F_V + 4 * VW             /* aligned up to 64 where used */
+    .equ FRAME, F_KS + UIR_KSTACK_BYTES + 64           /* 8 (return) + 48 (6 pushes) + FRAME: 16-byte aligned */
 
 /* r64 = the address of the first component (re) of edge r64's current: plane edge_start = 2 (edges[e] & 0x7fff),
  * at 2 edge_start ld floats = 4 (edges[e] & 0x7fff) r13 bytes (as the f64 VM's, with r13 = 4 ld) */
@@ -213,6 +219,28 @@ uir_rows_packed:
 .Lsource:               LANES_ROW uir_asm_lanes_source
 
 .Lkernel:               /* KERNEL, KERNEL_DIRECT (and, as uirvm.c's chain, opcodes 19-30) */
+#ifdef UIR_STUBS
+    /* the row's stub (g->instance[2 T]) inlined (uir_stubs.inc, the f64 kernels): rdi = its scale set,
+     * rsi = g->scales */
+    mov eax, [rbx]
+    shr eax, 22                         /* T */
+    mov rdx, [rsp + F_G]
+    mov rcx, [rdx + G_INSTANCE]
+    mov r8d, [rcx + 8 * rax]            /* the stub */
+    mov r9d, [rcx + 8 * rax + 4]        /* its scale set */
+    mov rcx, [rdx + G_SCALESET_FIRST]
+    mov r9d, [rcx + 4 * r9]
+    mov rcx, [rdx + G_SCALESET_SCALE]
+    lea rdi, [rcx + 4 * r9]
+    mov rsi, [rdx + G_SCALES]
+    cmp r8d, UIR_STUBS_COUNT
+    jae .Lkernel_c
+    lea rdx, [rip + .Lstubs_table]
+    movsxd rcx, dword ptr [rdx + 4 * r8]
+    add rcx, rdx
+    notrack jmp rcx
+#endif
+.Lkernel_c:
     vzeroupper
     mov rdi, [rsp + F_G]
     mov rsi, [rsp + F_A]
@@ -221,6 +249,10 @@ uir_rows_packed:
     test eax, eax
     jz .Lnext
     jmp .Lreturn                        /* the kernel's status */
+
+#ifdef UIR_STUBS
+#include "uir_stubs.inc"
+#endif
 
 /* ---- CLEAR: N components of edge D's current = 0 ---------------------------------------------------- */
 .Lclear:
