@@ -359,17 +359,36 @@ __attribute__((visibility("hidden"))) int uir_rows_asm(const uir_program *g, con
 
 #ifdef PAC_UIR_PACKED
 /* the packed VM (uirvm_x64_packed.S, plans/uirvm-asm/PACKED.md): a->ld = PAC_UIR_PACKED points, i = 0. SOURCE
- * and the kernels run here on each lane in turn */
+ * runs here on each lane in turn; a kernel row through the program's uir_stub_lanes */
 #define UIR_LANES_FOR(stmt) \
     for (size_t k = 0; k < a->ld; k++) { uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k}; stmt; }
 UIR_ASM_FN void uir_asm_lanes_source(const uir_program *g, const uir_arena *a, const uint32_t *w)
 {
     UIR_LANES_FOR(run_source(g, &lane, w))
 }
+/* a packed stub's output pair into component `component` of its current on the block's lanes (o: re, im
+ * columns): uir_output's operations, the row decoded once */
+PAC_FN static UIR_INLINE void uir_output_lanes(const uir_program *g, const uir_arena *a, const uint32_t *w,
+                                               uint32_t component, const double *ore, const double *oim)
+{
+    uint32_t j = edge_start(g, UIR_D(w)) + component;
+    pac_real *dre = plane_re(a, j), *dim = plane_im(a, j);
+    double fr = g->factors[2 * (size_t)UIR_X(w)], fi = g->factors[2 * (size_t)UIR_X(w) + 1];
+    int direct = UIR_OP(w) == UIR_KERNEL_DIRECT, set = UIR_SET(w) != 0;
+    for (int k = 0; k < PAC_UIR_PACKED; k++) {
+        double vr = direct ? ore[k] : ore[k] * fr - oim[k] * fi;
+        double vi = direct ? oim[k] : ore[k] * fi + oim[k] * fr;
+        dre[k] = (pac_real)(set ? vr : (double)dre[k] + vr);
+        dim[k] = (pac_real)(set ? vi : (double)dim[k] + vi);
+    }
+}
+
+/* the program's packed stubs (runner.c, codegen/compile_vm_packed.py; the testbench's: lane by lane) */
+int uir_stub_lanes(uint32_t stub, const uir_program *g, const uir_arena *a, const uint32_t *w, const uint32_t *scaleset);
 UIR_ASM_FN int uir_asm_lanes_kernel(const uir_program *g, const uir_arena *a, const uint32_t *w)
 {
-    UIR_LANES_FOR(int status = run_kernel(g, &lane, w); if (status != 0) return status)
-    return 0;
+    uint32_t t = UIR_T(w), s = g->instance[2 * (size_t)t], set = g->instance[2 * (size_t)t + 1];
+    return uir_stub_lanes(s, g, a, w, g->scaleset_scale + g->scaleset_first[set]);
 }
 __attribute__((visibility("hidden"))) int uir_rows_packed(const uir_program *g, const uir_arena *a, double *out);
 #endif
