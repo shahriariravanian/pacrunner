@@ -246,11 +246,20 @@ PAC_FN static UIR_INLINE void uir_output(const uir_program *g, const uir_arena *
     store1d(a, j, combine(load1d(a, j), value, UIR_SET(w) ? MODE_SET : MODE_ADD));
 }
 
+#ifdef PAC_MIXED_CPU
+/* EXPERIMENTAL (branch asm, plans/uirvm-asm/SPLIT.md): the mixed CPU VM runs the f64 kernels (kernel_c), not
+ * runner.c's PAC_MIXED ones: uir_stub64, appended to runner.c by codegen/compile_vm_packed.py */
+int uir_stub64(uint32_t stub, const uir_program *g, const uir_arena *a, const uint32_t *w, const uint32_t *scaleset);
+#define UIR_STUB uir_stub64
+#else
+#define UIR_STUB uir_stub
+#endif
+
 /* a kernel row: its binding instance's stub and scale set, run by the program's uir_stub */
 PAC_FN static UIR_INLINE int run_kernel(const uir_program *g, const uir_arena *a, const uint32_t *w)
 {
     uint32_t t = UIR_T(w), s = g->instance[2 * (size_t)t], set = g->instance[2 * (size_t)t + 1];
-    return uir_stub(s, g, a, w, g->scaleset_scale + g->scaleset_first[set]);
+    return UIR_STUB(s, g, a, w, g->scaleset_scale + g->scaleset_first[set]);
 }
 
 /* a source row of family `family` (pacops' number: the physical type's − 1), n components: factor ×
@@ -337,8 +346,11 @@ PAC_FN static int uir_straight_rows(const uir_program *g, const uir_arena *a, do
  * runner.c; AVX2 + FMA): the row loop, its dispatch on the opcode through a branch table, the program's
  * and the arena's pointers in registers, and every row but SOURCE and the kernels, which call the helpers
  * below (hidden: global for the assembly, not exported from a library). */
-#if !defined(__x86_64__) || defined(__CUDACC__) || defined(PAC_MIXED) || !defined(__ELF__)
-#error "UIR_ASM is the x86-64 ELF (Linux) double build's"
+#if defined(PAC_MIXED_CPU) && defined(PAC_UIR_PACKED)
+#define UIR_ASM_MIXED 1                 /* the mixed packed VM (uirvm_x64_mixed.S, plans/uirvm-asm/SPLIT.md) */
+#endif
+#if !defined(__x86_64__) || defined(__CUDACC__) || (defined(PAC_MIXED) && !defined(UIR_ASM_MIXED)) || !defined(__ELF__)
+#error "UIR_ASM is the x86-64 ELF (Linux) double build's, or the mixed packed VM's (PAC_MIXED_CPU, PAC_UIR_PACKED)"
 #endif
 #include <stddef.h>
 /* the layout the assembly reads (uirvm_x64.s's .equ) */
@@ -369,6 +381,19 @@ UIR_ASM_FN void uir_asm_lanes_source(const uir_program *g, const uir_arena *a, c
 {
     UIR_LANES_FOR(run_source(g, &lane, w))
 }
+#ifdef UIR_ASM_MIXED
+/* the mixed packed VM's rows not (yet) in its assembly, each lane in turn: a vertex row (acc: each lane's sum
+ * of the run, UIR_MAX_COMPONENTS a lane, kept in the VM's frame between the run's rows) and a propagator */
+_Static_assert(sizeof(acc_cplx) <= 16, "the mixed packed VM's frame: 96 bytes a lane for the vertex sums");
+UIR_ASM_FN void uir_asm_lanes_vertex(const uir_program *g, const uir_arena *a, const uint32_t *w, acc_cplx *acc)
+{
+    UIR_LANES_FOR(run_vertex(g, &lane, w, acc + k * UIR_MAX_COMPONENTS))
+}
+UIR_ASM_FN void uir_asm_lanes_propagator(const uir_program *g, const uir_arena *a, const uint32_t *w)
+{
+    UIR_LANES_FOR(run_propagator(g, &lane, w))
+}
+#endif
 /* a packed stub's output pair into component `component` of its current on the block's lanes (o: re, im
  * columns): uir_output's operations, the row decoded once */
 PAC_FN static UIR_INLINE void uir_output_lanes(const uir_program *g, const uir_arena *a, const uint32_t *w,
@@ -402,7 +427,7 @@ PAC_FN int uir_rows(const uir_program *g, const uir_arena *a, double *out)
 #ifdef UIR_STRAIGHT
     return uir_straight_rows(g, a, out);
 #endif
-#ifdef UIR_ASM
+#if defined(UIR_ASM) && !defined(UIR_ASM_MIXED)
     return uir_rows_asm(g, a, out);
 #endif
     acc_cplx acc[UIR_MAX_COMPONENTS];   /* the fused run's sum (registers: every index is a constant where used) */

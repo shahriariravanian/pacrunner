@@ -20,6 +20,14 @@ PAC_FN int uir_stub(uint32_t stub, const uir_program *g, const uir_arena *a, con
     return 0;
 }
 
+#ifdef PAC_MIXED_CPU
+/* the mixed CPU VM's f64 stubs (a program's: its kernel_c copies): here the same data-driven stub */
+int uir_stub64(uint32_t stub, const uir_program *g, const uir_arena *a, const uint32_t *w, const uint32_t *scaleset)
+{
+    return uir_stub(stub, g, a, w, scaleset);
+}
+#endif
+
 #if defined(PAC_UIR_PACKED) && defined(UIR_ASM)
 /* the packed VM's stubs: here the data-driven stub lane by lane (a program's are symjit's SIMD kernels) */
 int uir_stub_lanes(uint32_t stub, const uir_program *g, const uir_arena *a, const uint32_t *w, const uint32_t *scaleset)

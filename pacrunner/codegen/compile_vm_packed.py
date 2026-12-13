@@ -25,6 +25,7 @@ from ..uir.types import InputKind, Lowered
 from .common import ArenaIndex
 
 LANES = {"avx2": 4, "avx512": 8}
+MIXED_LANES = {"avx2": 8, "avx512": 16}   # the mixed VM's blocks: f32 planes, twice the f64 lanes (SPLIT.md)
 STACK_MARGIN = 65536
 
 
@@ -104,6 +105,73 @@ def packed_c(prog: Lowered, lanes: int, simd: dict) -> str:
             "\t}",
             "#endif", ""]
     return "\n".join(out)
+
+
+def packed_mixed_c(prog: Lowered, lanes: int) -> str:
+    """runner.c's part for the mixed packed VM (precision mixed, plans/uirvm-asm/SPLIT.md): the program's
+    kernels in f64 (kernel_c) as k64_<name>, uir_stub64 (uirvm.c's run_kernel under PAC_MIXED_CPU: runner.c's
+    own stubs run the PAC_MIXED kernels), and pac_kernel over a block's arena with float planes"""
+    from ..kernels import kernel_c
+    from .common import used_kernels
+    from .compile_vm import input_code
+    b = ArenaIndex.of(prog)
+    kernels = {k.name: k for k in used_kernels(prog)}
+    out = ["", "/* EXPERIMENTAL (branch asm): the mixed packed VM's f64 kernels and stubs and pac_kernel for umami_pac.c's",
+           " * PAC_SIMD path (codegen/compile_vm_packed.py, plans/uirvm-asm/SPLIT.md) */",
+           "#if defined(PAC_UIR_PACKED) && defined(PAC_MIXED_CPU)",
+           "#define SYMJIT_SLICE_DEFINED  /* pacops.h's symjit_slice */",
+           '#include "kernel.h"']
+    for k in kernels.values():
+        out.append(kernel_c("k64_" + k.name, k.mir))
+    out += ["int uir_stub64(uint32_t stub, const uir_program *g, const uir_arena *a, const uint32_t *w, "
+            "const uint32_t *scaleset) {",
+            "\tswitch (stub) {"]
+    for s, stub in enumerate(prog.stubs):
+        k = kernels[stub.kernel.name]
+        out.append(f"\tcase {s}: {{  /* {k.name} in f64 */")
+        out.append(f"\t\tdouble mem[{k.inputs + k.outputs + 1}];")
+        for j, i in enumerate(stub.inputs):
+            out.append(f"\t\tmem[{j}] = uir_input(g, a, w, {input_code(i)}u, scaleset);")
+        out += [f"\t\tint status = k64_{k.name}(mem);", "\t\tif (status != 0) return status;"]
+        for n, c in enumerate(stub.outputs):
+            out.append(f"\t\tuir_output(g, a, w, {c}, cx(mem[{k.inputs + 2 * n}], mem[{k.inputs + 2 * n + 1}]));")
+        out += ["\t\treturn 0;", "\t\t}"]
+    out += ["\tdefault: return -1;", "\t}", "}", "",
+            "/* the assembly's kernel rows (uirvm_x64_mixed.S): the f64 stub lane by lane */",
+            "int uir_stub_lanes(uint32_t stub, const uir_program *g, const uir_arena *a, const uint32_t *w, "
+            "const uint32_t *scaleset) {",
+            "\tfor (size_t k = 0; k < a->ld; k++) {",
+            "\t\tuir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k};",
+            "\t\tint status = uir_stub64(stub, g, &lane, w, scaleset);",
+            "\t\tif (status != 0) return status;",
+            "\t\t}",
+            "\treturn 0;",
+            "\t}", "",
+            "int pac_kernel(double *mem, const symjit_slice *s, size_t i, const double *params) {",
+            "\t(void)mem; (void)params;",
+            "\t/* not zeroed (see the f64 VM's); the planes are floats in the doubles' room */",
+            f"\tdouble p[{b.size} * PAC_UIR_PACKED] __attribute__((aligned(64)));",
+            f"\tuir_arena a = {{p + {b.forms} * PAC_UIR_PACKED, p + {b.amplitudes} * PAC_UIR_PACKED, "
+            f"(pac_real *)(p + {b.planes} * PAC_UIR_PACKED), PAC_UIR_PACKED, 0}};",
+            "\treturn uir_run_lanes(&program, &a, s[0].ptr + i, s[0].len, s[PAC_KERNEL_COUNT_STATES].ptr + i);",
+            "\t}",
+            "#endif", ""]
+    return "\n".join(out)
+
+
+def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
+    """the mixed packed VM's files in an interpreter folder (step 1 of SPLIT.md: the rows in C lane by lane,
+    the kernels in f64); returns (objects, flags) as add_packed"""
+    from ..simd import elf
+    folder = Path(folder)
+    lanes = MIXED_LANES[isa]
+    size = ArenaIndex.of(prog).size
+    (folder / "kernel.h").write_text(elf.header("pac_kernel", lanes, 4 * prog.legs, prog.output_count(),
+                                                8 * size * lanes + STACK_MARGIN,
+                                                f"the mixed UIR VM, {lanes} lanes"))
+    with open(folder / "runner.c", "a", encoding="utf-8") as f:
+        f.write(packed_mixed_c(prog, lanes))
+    return [], []
 
 
 def add_packed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:

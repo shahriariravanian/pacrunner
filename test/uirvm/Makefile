@@ -21,18 +21,33 @@ ASM_OBJ = uirvm_x64.o
 endif
 # the packed VM (experimental): ASM=avx2 (4 lanes) or avx512 (8), uirvm_x64_packed.S beside uirvm_x64.s;
 # PACKED=4 or 8 alone: the same lanes' path in C (uir_run_lanes on each lane: the reference for --lanes)
+ifeq ($(MIXED),1)
+# MIXED=1 ASM=avx2|avx512: the mixed packed VM (uirvm_x64_mixed.S), blocks of 8 or 16 points; PACKED=8|16 alone
+# its reference in C
+ifeq ($(ASM),avx2)
+PACKED = 8
+endif
+ifeq ($(ASM),avx512)
+PACKED = 16
+endif
+else
 ifeq ($(ASM),avx2)
 PACKED = 4
 endif
 ifeq ($(ASM),avx512)
 PACKED = 8
 endif
+endif
 ifneq ($(PACKED),)
 PACFLAGS += -DPAC_UIR_PACKED=$(PACKED)
 endif
 ifneq ($(filter avx2 avx512,$(ASM)),)
 PACFLAGS += -DUIR_ASM
+ifeq ($(MIXED),1)
+ASM_OBJ = uirvm_x64_mixed.o
+else
 ASM_OBJ = uirvm_x64.o uirvm_x64_packed.o
+endif
 endif
 
 all: uirvm_test
@@ -50,6 +65,9 @@ uirvm_x64.o: $(UIRVM_DIR)/uirvm_x64.s
 	$(CC) -c -o $@ $<
 
 uirvm_x64_packed.o: $(UIRVM_DIR)/uirvm_x64_packed.S
+	$(CC) -DLANES=$(PACKED) -c -o $@ $<
+
+uirvm_x64_mixed.o: $(UIRVM_DIR)/uirvm_x64_mixed.S
 	$(CC) -DLANES=$(PACKED) -c -o $@ $<
 
 uirvm_test: uirvm_test.o vm_unit.o pacops.o $(ASM_OBJ)
