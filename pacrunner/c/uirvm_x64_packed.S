@@ -16,8 +16,8 @@
  * VM's bit for bit. A row's constants (factors, couplings, weights) are the same in every lane: the scalar
  * code computes them, broadcast.
  *
- * Step 2: CLEAR, CLEAR_AMPLITUDE, SCALE, COPY, SCATTER, REDUCE, CLOSURE packed; the vertices, the propagators,
- * SOURCE and the kernels call uirvm.c's helpers, which run the C rows on each lane in turn. */
+ * Steps 2-3: CLEAR, CLEAR_AMPLITUDE, SCALE, COPY, SCATTER, REDUCE, CLOSURE and the propagators packed; the
+ * vertices, SOURCE and the kernels call uirvm.c's helpers, which run the C rows on each lane in turn. */
 
 #ifndef LANES
 #define LANES PAC_UIR_PACKED                    /* a library build: the C's -DPAC_UIR_PACKED */
@@ -182,7 +182,6 @@ uir_rows_packed:
     call uir_asm_lanes_vertex@PLT
     jmp .Lnext
 
-.Lpropagator:           LANES_ROW uir_asm_lanes_propagator
 .Lsource:               LANES_ROW uir_asm_lanes_source
 
 .Lkernel:               /* KERNEL, KERNEL_DIRECT (and, as uirvm.c's chain, opcodes 19-30) */
@@ -435,6 +434,147 @@ uir_rows_packed:
     STOREV r10, V(8), V(9)
     jmp .Lnext
 
+/* ---- the propagators (pacops' propagator_*; the scalar VM's .Lp_*, step by step in SoA): k = form
+ * edge_form(D) (rcx = component 0, r8 = component 2; read as memory operands), n = 1 / (((k0 k0 - k1 k1) -
+ * k2 k2) - k3 k3) in V12, the numerators o from the current's components (x k a multiply, i z a swap and a
+ * sign, the scalar VM's x addsub y = (x.re - y.re, x.im + y.im)), then out = rmul(s, o), s = f n (vector:
+ * rmul(f, -i) n). V15 = the sign mask. -------------------------------------------------------------------- */
+#define K0 [rcx]
+#define K1 [rcx + r13]
+#define K2 [r8]
+#define K3 [r8 + r13]
+
+.macro PROPAGATOR_SETUP
+    FIELD_D eax
+    mov ecx, eax
+    EDGE_PLANE rax, eax
+    mov ecx, [r15 + 4 * rcx]
+    shr ecx, 15
+    and ecx, 0xff                       /* edge_form(D) */
+    shl ecx, 2
+    imul rcx, r13
+    add rcx, [rsp + F_FORMS]            /* the form's component 0 */
+    lea r8, [rcx + 2 * r13]
+    vmovupd V(0), K0
+    vmulpd V(0), V(0), K0
+    vmovupd V(1), K1
+    vmulpd V(1), V(1), K1
+    vsubpd V(0), V(0), V(1)
+    vmovupd V(1), K2
+    vmulpd V(1), V(1), K2
+    vsubpd V(0), V(0), V(1)
+    vmovupd V(1), K3
+    vmulpd V(1), V(1), K3
+    vsubpd V(0), V(0), V(1)
+    vbroadcastsd V(12), [rip + .LONE]
+    vdivpd V(12), V(12), V(0)           /* n */
+    FACTORP
+.endm
+
+/* c0 = (V0, V1) at rax, c1 = (V2, V3) at rdx; s = rmulr(f, n) in V6/V7 */
+.macro WEYL_SETUP
+    PROPAGATOR_SETUP
+    vmulpd V(6), V(6), V(12)
+    vmulpd V(7), V(7), V(12)
+    lea rdx, [rax + 2 * r13]
+    LOADV V(0), V(1), rax
+    LOADV V(2), V(3), rdx
+    vbroadcastsd V(15), [rip + .LNEG]
+.endm
+
+/* out0 = rmul(s, o0 (V4, V5)), out1 = rmul(s, o1 (V8, V9)) */
+.macro WEYL_STORE
+    CMULP V(0), V(1), V(6), V(7), V(4), V(5), V(10)
+    STOREV rax, V(0), V(1)
+    CMULP V(2), V(3), V(6), V(7), V(8), V(9), V(10)
+    STOREV rdx, V(2), V(3)
+    jmp .Lnext
+.endm
+
+/* o += i (z k): z = (zre, zim), the scalar VM's addsub(o, swap(z) k) */
+.macro ADD_I ore, oim, zre, zim, k
+    vmulpd V(10), \zim, \k
+    vmulpd V(11), \zre, \k
+    vsubpd \ore, \ore, V(10)
+    vaddpd \oim, \oim, V(11)
+.endm
+
+.Lp_weyl_a:                             /* c0 = (A, B) = (V0, V1), c1 = (C, D) = (V2, V3) */
+    WEYL_SETUP
+    /* o0 = ((-i c0 k3 - i c1 k1) + c1 k2) + i c0 k0 */
+    vmulpd V(4), V(1), K3
+    vmulpd V(5), V(0), K3
+    vxorpd V(5), V(5), V(15)            /* rneg(rmul_i(c0 k3)) = (B k3, -(A k3)) */
+    vmulpd V(10), V(3), K1
+    vxorpd V(10), V(10), V(15)
+    vmulpd V(11), V(2), K1              /* rmul_i(c1 k1) = (-(D k1), C k1) */
+    vsubpd V(4), V(4), V(10)
+    vsubpd V(5), V(5), V(11)
+    vmulpd V(10), V(2), K2
+    vmulpd V(11), V(3), K2
+    vaddpd V(4), V(4), V(10)            /* + c1 k2 */
+    vaddpd V(5), V(5), V(11)
+    ADD_I V(4), V(5), V(0), V(1), K0    /* + i c0 k0 */
+    /* o1 = ((-c0 k2 - i c0 k1) + i c1 k0) + i c1 k3 */
+    vmulpd V(8), V(0), K2
+    vxorpd V(8), V(8), V(15)
+    vmulpd V(9), V(1), K2
+    vxorpd V(9), V(9), V(15)            /* rneg(c0 k2) */
+    vmulpd V(10), V(1), K1
+    vxorpd V(10), V(10), V(15)
+    vmulpd V(11), V(0), K1              /* rmul_i(c0 k1) */
+    vsubpd V(8), V(8), V(10)
+    vsubpd V(9), V(9), V(11)
+    ADD_I V(8), V(9), V(2), V(3), K0    /* + i c1 k0 */
+    ADD_I V(8), V(9), V(2), V(3), K3    /* + i c1 k3 */
+    WEYL_STORE
+
+.Lp_weyl_b:
+    WEYL_SETUP
+    /* o0 = ((-c1 k2 + i c0 k0) + i c0 k3) + i c1 k1 */
+    vmulpd V(4), V(2), K2
+    vxorpd V(4), V(4), V(15)
+    vmulpd V(5), V(3), K2
+    vxorpd V(5), V(5), V(15)            /* rneg(c1 k2) */
+    ADD_I V(4), V(5), V(0), V(1), K0
+    ADD_I V(4), V(5), V(0), V(1), K3
+    ADD_I V(4), V(5), V(2), V(3), K1
+    /* o1 = ((-i c1 k3 + c0 k2) + i c0 k1) + i c1 k0 */
+    vmulpd V(8), V(3), K3
+    vmulpd V(9), V(2), K3
+    vxorpd V(9), V(9), V(15)            /* rneg(rmul_i(c1 k3)) = (D k3, -(C k3)) */
+    vmulpd V(10), V(0), K2
+    vmulpd V(11), V(1), K2
+    vaddpd V(8), V(8), V(10)            /* + c0 k2 */
+    vaddpd V(9), V(9), V(11)
+    ADD_I V(8), V(9), V(0), V(1), K1
+    ADD_I V(8), V(9), V(2), V(3), K0
+    WEYL_STORE
+
+.Lp_vector:                             /* out_j = rmul(s, c_j), s = rmulr(rmul(f, (0, -1)), n) */
+    PROPAGATOR_SETUP
+    vmovddup xmm8, xmm5                 /* rmul(f, -i): the scalar VM's CMUL, then broadcast */
+    vpermilpd xmm9, xmm5, 3
+    vmovapd xmm0, [rip + .LMINUS_I]
+    vpermilpd xmm1, xmm0, 1
+    vmulpd xmm2, xmm9, xmm1
+    vmulpd xmm3, xmm8, xmm0
+    vaddsubpd xmm3, xmm3, xmm2
+    vbroadcastsd V(10), xmm3
+    vpermilpd xmm2, xmm3, 1
+    vbroadcastsd V(11), xmm2
+    vmulpd V(10), V(10), V(12)
+    vmulpd V(11), V(11), V(12)
+    lea rdx, [r13 + r13]
+    mov ecx, 4
+1:  LOADV V(0), V(1), rax
+    CMULP V(2), V(3), V(10), V(11), V(0), V(1), V(4)
+    STOREV rax, V(2), V(3)
+    add rax, rdx
+    dec ecx
+    jnz 1b
+    jmp .Lnext
+
 /* ---- END -------------------------------------------------------------------------------------------- */
 .Lend:
     xor eax, eax
@@ -451,7 +591,9 @@ uir_rows_packed:
     .size uir_rows_packed, . - uir_rows_packed
 
     .section .rodata
-    .p2align 3
+    .p2align 4
+.LMINUS_I:                              /* (0, -1) */
+    .quad 0, 0xbff0000000000000
 .LNEG:
     .quad 0x8000000000000000
 .LONE:
@@ -466,9 +608,9 @@ uir_rows_packed:
     .long .Lvertex - .Ltable                /*  2 V_TENSOR_VECTOR */
     .long .Lvertex - .Ltable                /*  3 V_VECTOR_WEDGE */
     .long .Lvertex - .Ltable                /*  4 V_THREE_VECTOR */
-    .long .Lpropagator - .Ltable            /*  5 P_WEYL_A */
-    .long .Lpropagator - .Ltable            /*  6 P_WEYL_B */
-    .long .Lpropagator - .Ltable            /*  7 P_VECTOR */
+    .long .Lp_weyl_a - .Ltable              /*  5 P_WEYL_A */
+    .long .Lp_weyl_b - .Ltable              /*  6 P_WEYL_B */
+    .long .Lp_vector - .Ltable              /*  7 P_VECTOR */
     .long .Lclosure - .Ltable               /*  8 CLOSURE */
     .long .Lscale - .Ltable                 /*  9 SCALE */
     .long .Lclear - .Ltable                 /* 10 CLEAR */

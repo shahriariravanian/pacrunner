@@ -368,10 +368,6 @@ UIR_ASM_FN void uir_asm_lanes_vertex(const uir_program *g, const uir_arena *a, c
 {
     UIR_LANES_FOR(run_vertex(g, &lane, w, acc + UIR_MAX_COMPONENTS * k))
 }
-UIR_ASM_FN void uir_asm_lanes_propagator(const uir_program *g, const uir_arena *a, const uint32_t *w)
-{
-    UIR_LANES_FOR(run_propagator(g, &lane, w))
-}
 UIR_ASM_FN void uir_asm_lanes_source(const uir_program *g, const uir_arena *a, const uint32_t *w)
 {
     UIR_LANES_FOR(run_source(g, &lane, w))
