@@ -488,6 +488,8 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
             sources.append(dir / "uirvm_x64.s")
             asm = ["-DUIR_ASM"]
             if mode != "1":
+                shutil.copyfile(C_DIR / "uirvm_x64_packed.S", dir / "uirvm_x64_packed.S")
+                sources.append(dir / "uirvm_x64_packed.S")
                 from .codegen.common import ArenaIndex
                 from .simd import elf
                 lanes = {"avx2": 4, "avx512": 8}[mode]

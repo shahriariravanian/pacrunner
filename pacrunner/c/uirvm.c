@@ -356,6 +356,33 @@ UIR_ASM_FN void uir_asm_source(const uir_program *g, const uir_arena *a, const u
 UIR_ASM_FN int uir_asm_kernel(const uir_program *g, const uir_arena *a, const uint32_t *w) { return run_kernel(g, a, w); }
 
 __attribute__((visibility("hidden"))) int uir_rows_asm(const uir_program *g, const uir_arena *a, double *out);
+
+#ifdef PAC_UIR_PACKED
+/* the packed VM (uirvm_x64_packed.S, plans/uirvm-asm/PACKED.md): a->ld = PAC_UIR_PACKED points, i = 0. The rows
+ * it does not run packed yet run here on each lane in turn; a vertex run's sum of lane k at acc + 6 k (the
+ * assembly's frame) */
+_Static_assert(sizeof(acc_cplx) == 16, "acc_cplx: uirvm_x64_packed.S");
+#define UIR_LANES_FOR(stmt) \
+    for (size_t k = 0; k < a->ld; k++) { uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k}; stmt; }
+UIR_ASM_FN void uir_asm_lanes_vertex(const uir_program *g, const uir_arena *a, const uint32_t *w, acc_cplx *acc)
+{
+    UIR_LANES_FOR(run_vertex(g, &lane, w, acc + UIR_MAX_COMPONENTS * k))
+}
+UIR_ASM_FN void uir_asm_lanes_propagator(const uir_program *g, const uir_arena *a, const uint32_t *w)
+{
+    UIR_LANES_FOR(run_propagator(g, &lane, w))
+}
+UIR_ASM_FN void uir_asm_lanes_source(const uir_program *g, const uir_arena *a, const uint32_t *w)
+{
+    UIR_LANES_FOR(run_source(g, &lane, w))
+}
+UIR_ASM_FN int uir_asm_lanes_kernel(const uir_program *g, const uir_arena *a, const uint32_t *w)
+{
+    UIR_LANES_FOR(int status = run_kernel(g, &lane, w); if (status != 0) return status)
+    return 0;
+}
+__attribute__((visibility("hidden"))) int uir_rows_packed(const uir_program *g, const uir_arena *a, double *out);
+#endif
 #endif
 
 PAC_FN int uir_rows(const uir_program *g, const uir_arena *a, double *out)
@@ -450,22 +477,34 @@ PAC_FN int uir_run(const uir_program *g, const uir_arena *a, const double *momen
 /* EXPERIMENTAL (branch asm, plans/uirvm-asm/PACKED.md): a block of a->ld points (lanes) of a SIMD chunk, as
  * umami_pac.c's PAC_SIMD path calls a kernel. The arena holds the block (ld = the lanes, i = 0; zero before
  * the call); component j of leg l of lane k at momenta[(4 l + j) chunk + k], output h of lane k to
- * out[h chunk + k]. Step 1: the scalar uir_rows on each lane in turn. Returns 0, or the first failing
- * kernel's status. */
+ * out[h chunk + k]. With UIR_ASM the rows run packed (uir_rows_packed, the lanes at once); without, the C
+ * uir_rows on each lane in turn (the testbench's reference build). Returns 0, or the first failing kernel's
+ * status (the outputs are then those so far, as uir_run's). */
 PAC_FN int uir_run_lanes(const uir_program *g, const uir_arena *a, const double *momenta, size_t chunk, double *out)
 {
     size_t const lanes = a->ld;
     double o[g->outputs * lanes];   /* the block's outputs, h at o[h lanes + k] */
+    int status = 0;
     for (size_t k = 0; k < lanes; k++) {
         uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k};
         uir_forms_layout(g, &lane, momenta + k, 4 * chunk, chunk);
-        for (uint32_t h = 0; h < g->outputs; h++) o[h * lanes + k] = 0.0;
-        int status = uir_rows(g, &lane, o + k);
-        if (status != 0) return status;
+    }
+    for (size_t e = 0; e < g->outputs * lanes; e++) o[e] = 0.0;
+#ifdef UIR_ASM
+    status = uir_rows_packed(g, a, o);
+#else
+    for (size_t k = 0; k < lanes; k++) {   /* every lane up to its failing kernel, as the packed rows */
+        uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k};
+        int s = uir_rows(g, &lane, o + k);
+        if (status == 0) status = s;
+    }
+#endif
+    for (size_t k = 0; k < lanes && status == 0; k++) {
+        uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k};
         uir_group(g, &lane, o + k);
     }
     for (uint32_t h = 0; h < g->outputs; h++)
         for (size_t k = 0; k < lanes; k++) out[h * chunk + k] = o[h * lanes + k];
-    return 0;
+    return status;
 }
 #endif

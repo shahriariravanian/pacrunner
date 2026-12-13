@@ -5,12 +5,16 @@
  * encoding) on a copy, with pacops' functions on the gathered operands. The whole arena is compared
  * (every point of a strided arena), so a row that writes what it should not fails too.
  *
- *   uirvm_test [--cases N] [--seed S] [--only NAME] [--save FILE | --compare FILE] [-v]
- *   uirvm_test --bench [ROWS]
+ *   uirvm_test [--cases N] [--seed S] [--only NAME] [--save FILE | --compare FILE] [--lanes] [-v]
+ *   uirvm_test --bench [ROWS] [--lanes]
  *
  * --save writes each test's hash of the VM's results; --compare checks them against such a file:
  * that catches a change of the values when pacops itself changes (the reference uses pacops too).
- * --bench times uir_rows on programs of ROWS rows of one kind (ld = 1), ns per row. */
+ * --bench times uir_rows on programs of ROWS rows of one kind (ld = 1), ns per row.
+ *
+ * --lanes (a build with PAC_UIR_PACKED = 4 or 8: make PACKED=4 the C, make ASM=avx2|avx512 the packed VM):
+ * every case runs a block of PAC_UIR_PACKED points (ld = the lanes, i = 0) through uir_run_lanes, each lane
+ * checked against the reference on that lane; --bench --lanes times the block's rows, ns per row and point. */
 
 #define _POSIX_C_SOURCE 199309L
 #include <math.h>
@@ -606,8 +610,29 @@ static int ref_run(arena *a, const row *rows, int nrows, const double *momenta, 
 
 /* ---- the cases ----------------------------------------------------------------------------------- */
 
-static int verbose;
+static int verbose, lanes;   /* lanes: --lanes, PAC_UIR_PACKED */
 static uint64_t hash;
+
+#ifdef PAC_UIR_PACKED
+PAC_FN int uir_run_lanes(const uir_program *g, const uir_arena *a, const double *momenta, size_t chunk, double *out);
+#if defined(UIR_ASM)
+int uir_rows_packed(const uir_program *g, const uir_arena *a, double *out);
+#endif
+#endif
+
+/* a block's rows (bench --lanes): the packed VM, or the C rows on each lane */
+static void rows_block(const uir_arena *a, double *out)
+{
+#if defined(PAC_UIR_PACKED) && defined(UIR_ASM)
+    uir_rows_packed(&G, a, out);
+#else
+    for (size_t k = 0; k < a->ld; k++) {
+        uir_arena lane = *a;
+        lane.i = k;
+        uir_rows(&G, &lane, out + k);
+    }
+#endif
+}
 
 static void hash_bytes(const void *p, size_t n)
 {
@@ -645,6 +670,7 @@ typedef struct { long cases, failures, changed, nonfinite; } tally;
 static void run_case(const char *name, tally *t, const row *rows, int nrows, int layout)
 {
     size_t ld = irand(3) == 0 ? 1 + (size_t)irand(5) : 1, i = (size_t)irand((int)ld);
+    if (lanes) { ld = (size_t)lanes; i = 0; layout = 0; }
     static arena A, B, C;
     static size_t cap;
     static double *mom;
@@ -666,9 +692,24 @@ static void run_case(const char *name, tally *t, const row *rows, int nrows, int
     random_momenta(mom, ld, leg_step, component_step);
 
     uir_arena a = {A.forms, A.amps, A.planes, ld, i};
-    int status = layout ? uir_run_layout(&G, &a, mom + i, leg_step, component_step, A.out + i)
+    int status, rstatus = 0;
+    if (lanes) {
+#ifdef PAC_UIR_PACKED
+        status = uir_run_lanes(&G, &a, mom, ld, A.out);
+#else
+        status = -1;
+#endif
+        for (size_t k = 0; k < ld; k++) {   /* each lane up to its failing kernel; the first status */
+            B.i = k;
+            int s = ref_run(&B, rows, nrows, mom + k, leg_step, component_step);
+            if (rstatus == 0) rstatus = s;
+        }
+        B.i = 0;
+    } else {
+        status = layout ? uir_run_layout(&G, &a, mom + i, leg_step, component_step, A.out + i)
                         : uir_run(&G, &a, mom + i, A.out + i);
-    int rstatus = ref_run(&B, rows, nrows, mom + i, leg_step, component_step);
+        rstatus = ref_run(&B, rows, nrows, mom + i, leg_step, component_step);
+    }
 
     t->cases++;
     const char *what = NULL;
@@ -695,7 +736,7 @@ static void run_case(const char *name, tally *t, const row *rows, int nrows, int
     /* the rows did something: a current or an amplitude changed, or an output is not zero (uir_run
        zeroes them; the forms are recomputed by every case) */
     int nonzero_out = 0;
-    for (int h = 0; h < OUTS; h++) nonzero_out |= A.out[(size_t)h * ld + i] != 0.0;
+    for (int h = 0; h < OUTS; h++) for (size_t k = 0; k < (lanes ? ld : 1); k++) nonzero_out |= A.out[(size_t)h * ld + (lanes ? k : i)] != 0.0;
     if (diff(A.planes, C.planes, n_planes(ld)) >= 0 || diff(A.amps, C.amps, n_amps(ld)) >= 0 || nonzero_out)
         t->changed++;
     for (size_t e = 0; e < n_planes(ld); e++) if (!isfinite(A.planes[e])) { t->nonfinite++; break; }
@@ -811,26 +852,32 @@ static void bench(int target)
     };
     static row rows[MAXROWS];
     arena A, S;
-    arena_alloc(&A, 1); arena_alloc(&S, 1);
+    size_t const ld = lanes ? (size_t)lanes : 1;   /* --lanes: a block, ns per row and point */
+    arena_alloc(&A, ld); arena_alloc(&S, ld);
     A.i = S.i = 0;
-    double mom[4 * LEGS];
-    printf("%-24s %8s %10s %10s\n", "rows", "count", "ns/row", "Mrows/s");
+    double mom[4 * LEGS * 8];
+    printf("%-24s %8s %10s %10s\n", "rows", "count", lanes ? "ns/row/pt" : "ns/row", "Mrows/s");
     for (size_t b = 0; b < sizeof kinds / sizeof kinds[0]; b++) {
         make_tables();
         G.crossing_leg = NULL;
         int n = bench_rows(rows, kinds[b].kind, target);
         encode(rows, n);
         arena_random(&S);
-        random_momenta(mom, 1, 4, 1);
-        uir_arena a = {S.forms, S.amps, S.planes, 1, 0};
-        uir_forms(&G, &a, mom);                              /* the forms once */
+        random_momenta(mom, ld, 4 * ld, ld);
+        uir_arena a = {S.forms, S.amps, S.planes, ld, 0};
+        for (size_t k = 0; k < ld; k++) {                    /* the forms once */
+            a.i = k;
+            uir_forms_layout(&G, &a, mom + k, 4 * ld, ld);
+        }
+        a.i = 0;
         a.forms = A.forms; a.amplitudes = A.amps; a.planes = A.planes;
         long reps = 0;
         double t0 = now(), t = 0, sink = 0;
         do {
             for (int k = 0; k < 16; k++) {
                 arena_copy(&A, &S);                          /* the same values each time */
-                uir_rows(&G, &a, A.out);
+                if (lanes) rows_block(&a, A.out);
+                else uir_rows(&G, &a, A.out);
                 sink += A.out[0];
             }
             reps += 16;
@@ -840,7 +887,7 @@ static void bench(int target)
         double c0 = now();
         for (long k = 0; k < reps; k++) arena_copy(&A, &S);
         double tc = now() - c0;
-        double per = (t - tc) / ((double)reps * n) * 1e9;
+        double per = (t - tc) / ((double)reps * n * (double)ld) * 1e9;
         printf("%-24s %8d %10.2f %10.1f%s\n", kinds[b].name, n, per, 1e3 / per, sink == 12345.678 ? " " : "");
     }
     arena_free(&A); arena_free(&S);
@@ -874,6 +921,14 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[k], "--compare") && k + 1 < argc) against = argv[++k];
         else if (!strcmp(argv[k], "--bench")) bench_target = k + 1 < argc && argv[k + 1][0] != '-' ? atoi(argv[++k]) : 4096;
         else if (!strcmp(argv[k], "-v")) verbose = 1;
+        else if (!strcmp(argv[k], "--lanes")) {
+#ifdef PAC_UIR_PACKED
+            lanes = PAC_UIR_PACKED;
+#else
+            fprintf(stderr, "--lanes needs a build with PAC_UIR_PACKED (make PACKED=4|8 or ASM=avx2|avx512)\n");
+            return 2;
+#endif
+        }
         else { fprintf(stderr, "usage: %s [--cases N] [--seed S] [--only NAME] [--save F | --compare F] [-v] | --bench [ROWS]\n", argv[0]); return 2; }
     }
     init_program();
