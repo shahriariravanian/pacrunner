@@ -30,6 +30,9 @@ FIXTURE = HERE.parent / "data" / "light_cone_spinors.npz"
 HAVE_CC = bool(shutil.which("cc"))
 HAVE_SYMJIT = kernels.symjit_problem() is None
 GLIBC = platform.system() == "Linux" and platform.libc_ver()[0] == "glibc"
+# glibc's hypot without fma, the one pac_hypot copies: where fma is fast (__FP_FAST_FMA: aarch64, ...) glibc
+# builds another kernel, sqrt(fma(..)), which differs in the last bit for ~12% of arguments
+GLIBC_HYPOT_NO_FMA = GLIBC and platform.machine() in ("x86_64", "i686", "i386")
 
 # the fixture's columns: for h = -1, 1 (48 doubles each): quark_dirac, antiquark_dirac, quark_dirac_massive,
 # antiquark_dirac_massive (8 each), then for ch = -1, 1: weyl_particle, weyl_antiparticle (4 each)
@@ -65,7 +68,8 @@ def build_pacops(folder):
 class Hypot(unittest.TestCase):
     """pac_hypot is static: a copy of pacops.c with it exported"""
 
-    @unittest.skipUnless(GLIBC, "glibc's hypot is the reference (Rust's f64::hypot calls it on Linux)")
+    @unittest.skipUnless(GLIBC_HYPOT_NO_FMA,
+                         "glibc's hypot without fma (x86) is the reference (Rust's f64::hypot calls it on Linux)")
     def test_is_the_c_library_s(self):
         with tempfile.TemporaryDirectory() as d:
             src = (_env.C_DIR / "pacops.c").read_text().replace(
