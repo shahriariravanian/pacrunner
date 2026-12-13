@@ -8,8 +8,8 @@
 
 #define UIR_MAX_COMPONENTS 6
 
-#if defined(PAC_MIXED) && !defined(__CUDACC__)
-#error "PAC_MIXED is the GPU's (nvcc): the CPU runner's arena is double"
+#if defined(PAC_MIXED) && !defined(__CUDACC__) && !defined(PAC_MIXED_CPU)
+#error "PAC_MIXED is the GPU's (nvcc): the CPU runner's arena is double (PAC_MIXED_CPU: the mixed CPU VM, SPLIT.md)"
 #endif
 
 /* the vertex runs' sum (acc): pac_real (float under PAC_MIXED, unless PAC_ACC64: double); in the

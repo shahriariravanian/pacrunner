@@ -10,6 +10,11 @@ CFLAGS ?= -O2 -g
 PACFLAGS = -std=c99 -ffp-contract=off -Wall -Wextra -Wno-unused-function -I$(UIRVM_DIR) -I.
 ASM ?=
 PACKED ?=
+# MIXED=1: the GPU's mixed precision on the CPU (PAC_MIXED: float planes; plans/uirvm-asm/SPLIT.md)
+MIXED ?=
+ifeq ($(MIXED),1)
+PACFLAGS += -DPAC_MIXED -DPAC_MIXED_CPU
+endif
 ifeq ($(ASM),1)
 PACFLAGS += -DUIR_ASM
 ASM_OBJ = uirvm_x64.o
