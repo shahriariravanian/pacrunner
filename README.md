@@ -561,3 +561,9 @@ pyAmpliCol's stock ones through MadSpace; each says how to run it.
 
 The C must be built with `-ffp-contract=off` (nvcc: `--fmad=false`): the values are bit for bit only
 without contracted multiply-adds.
+
+The UMAMI libraries' C flags default to `umami.default_cflags()`: on an x86-64 machine at level
+x86-64-v3 (AVX2, FMA, BMI2), `-O3 -march=x86-64-v3 -flto=auto`, each part kept only if the compiler
+takes it; elsewhere `-O3`. `-ffp-contract=off` is always added, so the values are those of any other
+flags, bit for bit. A library built for x86-64-v3 refuses to initialize (with a message) on a CPU without
+it: build it on the machine that runs it, or give `cflags` (`--cflags`) explicitly.
