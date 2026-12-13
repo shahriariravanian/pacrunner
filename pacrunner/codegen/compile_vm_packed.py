@@ -107,10 +107,13 @@ def packed_c(prog: Lowered, lanes: int, simd: dict) -> str:
     return "\n".join(out)
 
 
-def packed_mixed_c(prog: Lowered, lanes: int) -> str:
+def packed_mixed_c(prog: Lowered, lanes: int, splits: dict = None) -> str:
     """runner.c's part for the mixed packed VM (precision mixed, plans/uirvm-asm/SPLIT.md): the program's
     kernels in f64 (kernel_c) as k64_<name>, uir_stub64 (uirvm.c's run_kernel under PAC_MIXED_CPU: runner.c's
-    own stubs run the PAC_MIXED kernels), and pac_kernel over a block's arena with float planes"""
+    own stubs run the PAC_MIXED kernels), and pac_kernel over a block's arena with float planes. `splits` (stub ->
+    compile_vm_split.StubSplit): those stubs run their split kernels' C (A double, B float) instead"""
+    from .compile_vm_split import C_HELPERS, stub_c
+    splits = splits or {}
     from ..kernels import kernel_c
     from .common import used_kernels
     from .compile_vm import input_code
@@ -123,10 +126,23 @@ def packed_mixed_c(prog: Lowered, lanes: int) -> str:
            '#include "kernel.h"']
     for k in kernels.values():
         out.append(kernel_c("k64_" + k.name, k.mir))
+    if splits:
+        out.append(C_HELPERS)
+        seen = set()
+        for ss in splits.values():
+            if ss.tag in seen:
+                continue
+            seen.add(ss.tag)
+            if ss.a_c:
+                out.append(ss.a_c)
+            out.append(ss.b_c)
     out += ["int uir_stub64(uint32_t stub, const uir_program *g, const uir_arena *a, const uint32_t *w, "
             "const uint32_t *scaleset) {",
             "\tswitch (stub) {"]
     for s, stub in enumerate(prog.stubs):
+        if s in splits:
+            out += stub_c(prog, splits[s], input_code)
+            continue
         k = kernels[stub.kernel.name]
         out.append(f"\tcase {s}: {{  /* {k.name} in f64 */")
         out.append(f"\t\tdouble mem[{k.inputs + k.outputs + 1}];")
@@ -168,12 +184,16 @@ def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[
     from ..simd import elf
     folder = Path(folder)
     lanes = MIXED_LANES[isa]
-    codes = {}
+    codes, splits, sdata = {}, {}, []
     flags, kbytes = [], 0
     if os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0":
-        for stub in prog.stubs:               # the kernels symjit lists (no calls, as add_packed's)
+        if os.environ.get("PACRUNNER_UIR_MIXED_KERNELS", "split") == "split":
+            # the split kernels (compile_vm_split.py): only the stubs that inline are split, in the C too
+            from .compile_vm_split import inline_splits, stub_splits
+            splits, sdata = inline_splits(prog, stub_splits(prog), isa, LANES[isa], folder)
+        for n, stub in enumerate(prog.stubs):  # the f64 kernels symjit lists (no calls, as add_packed's)
             k = stub.kernel
-            if k.name in codes:
+            if k.name in codes or n in splits:
                 continue
             app = json.loads(symjit.mir_json(k.application, "json"))
             try:
@@ -181,8 +201,8 @@ def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[
             except elf.ObjectError:
                 continue
             codes[k.name] = app
-        if codes:
-            text, kbytes, done = inline_stubs(prog, codes, isa, LANES[isa], folder, mixed=True)
+        if codes or splits:
+            text, kbytes, done = inline_stubs(prog, codes, isa, LANES[isa], folder, mixed=True, pre=splits, pre_data=sdata)
             if done:
                 kbytes = (kbytes + 63) // 64 * 64
                 (folder / "uir_stubs.inc").write_text(text)
@@ -192,7 +212,7 @@ def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[
                                                 8 * size * lanes + kbytes + STACK_MARGIN,
                                                 f"the mixed UIR VM, {lanes} lanes"))
     with open(folder / "runner.c", "a", encoding="utf-8") as f:
-        f.write(packed_mixed_c(prog, lanes))
+        f.write(packed_mixed_c(prog, lanes, splits))
     return [], flags
 
 
@@ -482,10 +502,13 @@ def inline_stub_mixed(s: int, stub, body: list[str], klanes: int) -> tuple[str, 
     return "\n".join(pre + body_text + post), stack_base + len(stack) * vw
 
 
-def inline_stubs(prog: Lowered, codes: dict, isa: str, lanes: int, folder, mixed: bool = False) -> tuple[str, int, set]:
+def inline_stubs(prog: Lowered, codes: dict, isa: str, lanes: int, folder, mixed: bool = False, pre: dict = None,
+                 pre_data: list = ()) -> tuple[str, int, set]:
     """uir_stubs.inc: the stubs whose kernel (name -> its application in `codes`) symjit lists and that inline;
     returns (the text, the scratch bytes, the stubs inlined). mixed: the mixed packed VM's (inline_stub_mixed;
-    `lanes` the f64 kernel's)"""
+    `lanes` the f64 kernel's); pre (stub -> compile_vm_split.StubSplit): stubs inlined already (their asm and
+    scratch), pre_data their data lines"""
+    pre = pre or {}
     from .compile_simd import jit_listings
     parts, data, table, kbytes, done = [], [], [], 0, set()
     listings = {}                              # name -> (data lines, {stub: body lines})
@@ -501,6 +524,12 @@ def inline_stubs(prog: Lowered, codes: dict, isa: str, lanes: int, folder, mixed
         listings[name] = (lines[0], dict(zip(stubs, lines[1:])))
     for s, stub in enumerate(prog.stubs):
         name = stub.kernel.name
+        if s in pre:
+            parts.append(pre[s].asm)
+            table.append(f"    .long .Lstub_{s} - .Lstubs_table")
+            kbytes = max(kbytes, pre[s].nbytes)
+            done.add(s)
+            continue
         if name not in listings:
             table.append("    .long .Lkernel_c - .Lstubs_table")
             continue
@@ -520,5 +549,5 @@ def inline_stubs(prog: Lowered, codes: dict, isa: str, lanes: int, folder, mixed
         data += [l if l.endswith(":") else "    " + l for l in dlines]
     head = [f"/* the inlined kernel stubs ({len(done)} of {len(prog.stubs)}; codegen/compile_vm_packed.py; "
             "UIR_STUBS_COUNT: the build's -D) */"]
-    tail = ["    .pushsection .rodata", "    .p2align 2", ".Lstubs_table:", *table, *data, "    .popsection", ""]
+    tail = ["    .pushsection .rodata", "    .p2align 2", ".Lstubs_table:", *table, *data, *pre_data, "    .popsection", ""]
     return "\n".join(head + parts + tail), kbytes, done
