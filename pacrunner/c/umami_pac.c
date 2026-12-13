@@ -336,10 +336,29 @@ PAC_EXPORT UmamiStatus umami_supported_outputs(bool const **supported, int *coun
     return UMAMI_SUCCESS;
 }
 
+/* whether this CPU runs the library's own C: built for x86-64-v3 (umami.default_cflags on such a machine), it
+ * needs AVX2, FMA and BMI2; every other build runs anywhere. The check itself is compiled for the baseline,
+ * so that it runs on any x86-64. */
+#if defined(__x86_64__) && defined(__AVX2__) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("arch=x86-64"), noinline)) static bool host_cpu_v3(void) {
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2");
+}
+
+static bool host_cpu(void) {
+    if (host_cpu_v3()) return true;
+    fprintf(stderr, "umami (%s %s): the library was built for x86-64-v3 (AVX2, FMA, BMI2), which this CPU lacks: "
+            "build it on this machine, or with cflags \"-O3\"\n", RUNNER_PROCESS, RUNNER_COLOUR);
+    return false;
+}
+#else
+static bool host_cpu(void) { return true; }
+#endif
+
 /* param_card_path is not read: the program carries its parameters */
 PAC_EXPORT UmamiStatus umami_initialize(UmamiHandle *handle, char const *param_card_path) {
     (void)param_card_path;
-    if (handle == NULL) return UMAMI_ERROR;
+    if (handle == NULL || !host_cpu()) return UMAMI_ERROR;
     Instance *instance = calloc(1, sizeof(*instance));
     if (instance == NULL) return UMAMI_ERROR;
 #if defined(PAC_CUDA_PROVIDER)

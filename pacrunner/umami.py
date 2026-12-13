@@ -168,6 +168,72 @@ def _flags(f: Flags) -> list[str]:
     return shlex.split(f) if isinstance(f, str) else list(f)
 
 
+# The default C flags of the libraries (cflags = None). The CPU device's C (runner.c's calls into pacops.c) runs
+# about 2x faster on x86-64 at -O3 for x86-64-v3 with link-time inlining of pacops.c than at -O2 (bit for bit:
+# -ffp-contract=off is always given); on aarch64 (Apple clang) LTO is slower and -O3 a few % faster than -O2.
+X86_64_V3_FLAGS = ("avx2", "fma", "bmi1", "bmi2", "f16c", "movbe", "abm")   # /proc/cpuinfo's names (abm: lzcnt)
+
+
+def _host_x86_64_v3() -> bool:
+    """whether this machine is x86-64 at level x86-64-v3 (Linux: /proc/cpuinfo)"""
+    import platform
+    if platform.machine().lower() not in ("x86_64", "amd64"):
+        return False
+    try:
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.startswith("flags"):
+                    have = set(line.split(":", 1)[1].split())
+                    return all(x in have for x in X86_64_V3_FLAGS)
+    except OSError:
+        pass
+    return False
+
+
+def _cc_accepts(cc: list, flags: list) -> bool:
+    """whether `cc` builds and links a shared library of two files with `flags` (and -ffp-contract=off)"""
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "a.c").write_text("double g(double);\ndouble f(double x) { return g(x) * 2.0; }\n")
+        (Path(d) / "b.c").write_text("double g(double x) { return x + 1.0; }\n")
+        r = subprocess.run([*cc, *flags, "-ffp-contract=off", "-fPIC", "-shared", "-o", str(Path(d) / f"t.{SO}"),
+                            str(Path(d) / "a.c"), str(Path(d) / "b.c")], capture_output=True)
+        return r.returncode == 0
+
+
+_DEFAULT_CFLAGS: dict = {}
+
+
+def default_cflags(cc: Optional[str] = None) -> tuple:
+    """the libraries' C flags when none are given: on x86-64 at level x86-64-v3, -O3 -march=x86-64-v3 -flto=auto
+    (each part kept only if `cc` takes it: LTO needs the compiler's linker plugin); elsewhere -O3. A library
+    built for x86-64-v3 refuses to initialize on a CPU without it (umami_pac.c: host_cpu)"""
+    words = tuple(_flags(cc or find_cc() or "cc"))
+    if words not in _DEFAULT_CFLAGS:
+        flags = ["-O3"]
+        if _host_x86_64_v3():
+            for extra in (["-march=x86-64-v3"], ["-flto=auto"]):
+                if _cc_accepts(list(words), flags + extra):
+                    flags += extra
+        _DEFAULT_CFLAGS[words] = tuple(flags)
+    return _DEFAULT_CFLAGS[words]
+
+
+def _cflags(cflags: Optional[Flags], cc: Optional[str] = None) -> list[str]:
+    """`cflags`, or the default ones for `cc`"""
+    return list(default_cflags(cc)) if cflags is None else _flags(cflags)
+
+
+def _contract(fastmath: bool) -> str:
+    """the multiply-add contraction flag: off (the values bit for bit) or, with fastmath, fast (fused multiply-adds
+    across statements: faster, the values within rounding of the others; gcc 13 takes "on" as off for C)"""
+    return "-ffp-contract=fast" if fastmath else "-ffp-contract=off"
+
+
+def _no_lto(flags: list) -> list:
+    """`flags` without LTO: for an object another tool (nvcc) links"""
+    return [f for f in flags if not f.startswith("-flto")]
+
+
 def find_cc() -> Optional[str]:
     """CC (a command, possibly with arguments: "ccache gcc") when its program is found, else None"""
     c = os.environ.get("CC") or "cc"
@@ -278,8 +344,8 @@ def build_metal_runtime(dir, cc: Optional[str] = None) -> str:
 
 
 def build_umami_metal(dir, lib: UmamiLibrary, l: Lowered, provider: dict, exported_count: int, parameters, *,
-                      cc: Optional[str] = None, cflags: Flags = ("-O2",), runtime_dir=None,
-                      straight_rows: bool = False) -> str:
+                      cc: Optional[str] = None, cflags: Optional[Flags] = None, runtime_dir=None,
+                      straight_rows: bool = False, fastmath: bool = False) -> str:
     """build_umami_library for device "metal" (macOS): compile_metal's folder (the permutation folded into
     the crossing), the UMAMI layer c/metal/umami_metal.c, linked against libpacmetal.dylib in
     `runtime_dir` (built there if missing); every symbol but the UMAMI functions hidden"""
@@ -301,15 +367,15 @@ def build_umami_metal(dir, lib: UmamiLibrary, l: Lowered, provider: dict, export
         build_metal_runtime(runtime_dir, cc)
     so = dir / "libumami_pac.dylib"
     rpath = "@loader_path/" + os.path.relpath(runtime_dir.resolve(), dir.resolve())
-    _run([*_flags(cc or find_cc() or "cc"), *_flags(cflags), "-ffp-contract=off", "-fPIC", "-fvisibility=hidden", "-fobjc-arc",
+    _run([*_flags(cc or find_cc() or "cc"), *_cflags(cflags, cc), _contract(fastmath), "-fPIC", "-fvisibility=hidden", "-fobjc-arc",
           "-dynamiclib", "-o", so, dir / "umami_metal.c", dir / "uirmetal.m", dir / "runner_metal.c", f"-I{runtime_dir}",
           f"-L{runtime_dir}", "-lpacmetal", f"-Wl,-rpath,{rpath}", *METAL_FRAMEWORKS, "-lm"])
     return str(so)
 
 
 def build_umami_simd(dir, lib: UmamiLibrary, l: Lowered, provider: dict, exported_count: int, parameters, *,
-                     cc: Optional[str] = None, cflags: Flags = ("-O2",), device: str = "simd-avx2",
-                     precision: str = "f64") -> str:
+                     cc: Optional[str] = None, cflags: Optional[Flags] = None, device: str = "simd-avx2",
+                     precision: str = "f64", fastmath: bool = False) -> str:
     """build_umami_library for a SIMD device (simd-avx2, simd-avx512, simd-neon) or cpu-jit: compile_simd's folder
     for its instruction set (the permutation folded into the crossing; the kernel as kernel.o, x86-64, or kernel.S,
     aarch64; cpu-jit: the scalar kernel, compile_simd(..., scalar=True)) and umami_pac.c with PAC_SIMD, linked with
@@ -338,16 +404,16 @@ def build_umami_simd(dir, lib: UmamiLibrary, l: Lowered, provider: dict, exporte
     if len(objects) != len(stems):
         raise UmamiError(f"{lib.process} {lib.colour}: compile_simd wrote no kernel objects in {dir}")
     flag = ["-DPAC_SIMD_SPLIT"] if precision == "split" else []
-    _run([*cc, *_flags(cflags), "-std=c99", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden", "-DPAC_SIMD",
+    _run([*cc, *_cflags(cflags, cc), "-std=c99", _contract(fastmath), "-fPIC", "-fvisibility=hidden", "-DPAC_SIMD",
           *flag, "-shared", *hide, "-o", so, dir / "umami_pac.c", *objects, "-lm", "-pthread"])   # the stack check
     return str(so)
 
 
 def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, exported_count: int, parameters, *,
-                        cc: Optional[str] = None, cflags: Flags = ("-O2",), interpreter: bool = False, device: str = "cpu",
+                        cc: Optional[str] = None, cflags: Optional[Flags] = None, interpreter: bool = False, device: str = "cpu",
                         nvcc: Optional[str] = None, cuda_arch: str = "native", nvflags: Flags = ("-O3",),
                         gpu_memory: int = GPU_MEMORY_DEFAULT, gpu_slots: int = 0, precision: str = "f64",
-                        fmad: Optional[bool] = None, runtime_dir=None) -> str:
+                        fmad: Optional[bool] = None, runtime_dir=None, fastmath: bool = False) -> str:
     """The shared library of `lib` in `dir` (codegen.compile's folder plus the UMAMI layer). device
     "cuda": the interpreter's runner.c built by nvcc for `cuda_arch` (--fmad=false: the CPU's bits), on
     the process-wide GPU slot pool of libpacpool.so in `runtime_dir` (built there if missing; one CUDA
@@ -363,10 +429,10 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
         raise UmamiError(str(e)) from e
     if device in METAL_DEVICES:
         return build_umami_metal(dir, lib, l, provider, exported_count, parameters, cc=cc, cflags=cflags,
-                                 runtime_dir=runtime_dir, straight_rows=device == "metal-straight")
+                                 runtime_dir=runtime_dir, straight_rows=device == "metal-straight", fastmath=fastmath)
     if device in SIMD_DEVICES or device == CPU_JIT:
         return build_umami_simd(dir, lib, l, provider, exported_count, parameters, cc=cc, cflags=cflags,
-                                device=device, precision=precision)
+                                device=device, precision=precision, fastmath=fastmath)
     fmad = precision == "mixed" if fmad is None else fmad
     cuda = device in CUDA_DEVICES
     provider_build = device == "cuda_provider"
@@ -391,7 +457,7 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
     for f in ("umami_pac.c", "umami_finish.h", "umami.h"):
         shutil.copyfile(C_DIR / f, dir / f)
     so = dir / f"libumami_pac.{SO}"
-    cflags = _flags(cflags)
+    cflags = _cflags(cflags, cc)
     if cuda:
         if provider_build:
             if not any(f.startswith("libcudart.so") for f in os.listdir(runtime_dir)):
@@ -406,14 +472,14 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
         _run([nvcc, *_flags(nvflags), f"-arch={cuda_arch}", f"--fmad={'true' if fmad else 'false'}", *mixed, "-Xcompiler",
               "-fPIC,-fvisibility=hidden", *gpu, f"-DUIRGPU_SLOT_BYTES={int(gpu_memory)}", "-x", "cu", "-c", "-o",
               dir / "runner_gpu.o", dir / "runner.c"])
-        _run([*cc, *cflags, "-std=c99", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden",
+        _run([*cc, *_no_lto(cflags), "-std=c99", _contract(fastmath), "-fPIC", "-fvisibility=hidden",
               "-DPAC_CUDA_PROVIDER" if provider_build else "-DPAC_CUDA", "-c", "-o", dir / "umami_pac.o", dir / "umami_pac.c"])
         pool = [] if provider_build else [f"-L{runtime_dir}", "-lpacpool"]
         _run([nvcc, "-shared", f"-arch={cuda_arch}", "-cudart", "shared", "-o", so, dir / "umami_pac.o", dir / "runner_gpu.o",
               *pool, "-Xlinker", "-rpath", "-Xlinker", rpath, "-lm"])
     else:
         sources = [dir / f for f in ("umami_pac.c", "runner.c", "pacops.c")]
-        _run([*cc, *cflags, "-std=c99", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden", "-shared", "-o", so, *sources, "-lm"])
+        _run([*cc, *cflags, "-std=c99", _contract(fastmath), "-fPIC", "-fvisibility=hidden", "-shared", "-o", so, *sources, "-lm"])
     return str(so)
 
 
@@ -460,8 +526,8 @@ def defined_globals(obj) -> list[str]:
 
 
 def build_single_program(dir, k: int, lib: UmamiLibrary, l: Lowered, provider: dict, exported_count: int, parameters, *,
-                         cc: Optional[str] = None, cflags: Flags = ("-O2",), device: str = "cpu",
-                         precision: str = "f64") -> list:
+                         cc: Optional[str] = None, cflags: Optional[Flags] = None, device: str = "cpu",
+                         precision: str = "f64", fastmath: bool = False) -> list:
     """program k of a single library in `dir`: the per-program library's folder (codegen.compile on the CPU;
     compile_simd on a SIMD device or cpu-jit, the kernels' symbols prefixed) and umami_program_single.c compiled
     with the program's names (single_names.h) and the per-program library's flags; returns its objects (the
@@ -491,7 +557,7 @@ def build_single_program(dir, k: int, lib: UmamiLibrary, l: Lowered, provider: d
     (dir / "single_names.h").write_text(single_names_h(prefix, None if simd else (dir / "runner.c").read_text()))
     flags = (["-DPAC_SIMD", "-pthread"] + (["-DPAC_SIMD_SPLIT"] if precision == "split" else [])) if simd else []
     obj = dir / "program.o"
-    _run([*cc, *_flags(cflags), "-std=c99", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden", *flags, "-c", "-o", obj,
+    _run([*cc, *_cflags(cflags, cc), "-std=c99", _contract(fastmath), "-fPIC", "-fvisibility=hidden", *flags, "-c", "-o", obj,
           dir / "umami_program_single.c"])
     objects = [obj]
     if simd:
@@ -527,7 +593,7 @@ def single_table_h(channels: list, particle_count: int, count: int) -> str:
 
 
 def link_single_library(dir, objects: list, channels: list, provider: dict, count: int, *, cc: Optional[str] = None,
-                        cflags: Flags = ("-O2",), device: str = "cpu") -> str:
+                        cflags: Optional[Flags] = None, device: str = "cpu", fastmath: bool = False) -> str:
     """the single library dir/libumami.so: the dispatcher (umami_single.c, single_table.h) and the programs'
     objects (on the CPU with pacops.c, once), only the UMAMI functions exported"""
     cc = _flags(cc or find_cc() or "cc")
@@ -535,7 +601,8 @@ def link_single_library(dir, objects: list, channels: list, provider: dict, coun
     for f in ("umami_single.c", "umami_single.h", "umami.h"):
         shutil.copyfile(C_DIR / f, dir / f)
     (dir / "single_table.h").write_text(single_table_h(channels, provider["particle_count"], count))
-    base = [*cc, *_flags(cflags), "-std=c99", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden"]
+    cflags = _cflags(cflags, cc)
+    base = [*cc, *cflags, "-std=c99", _contract(fastmath), "-fPIC", "-fvisibility=hidden"]
     _run([*base, "-c", "-o", dir / "umami_single.o", dir / "umami_single.c"])
     shared = []
     if device == "cpu":   # the programs' runner.c call pacops
@@ -550,7 +617,8 @@ def link_single_library(dir, objects: list, channels: list, provider: dict, coun
         (dir / "umami.map").write_text("{ global: " + " ".join(f"{n};" for n in UMAMI_FUNCTIONS) + " local: *; };\n")
         exports = [f"-Wl,--version-script={dir / 'umami.map'}"]
     so = dir / SINGLE_LIBRARY
-    _run([*cc, "-shared", "-o", so, dir / "umami_single.o", *objects, *shared, *exports, "-lm", "-pthread"])
+    _run([*cc, *cflags, _contract(fastmath), "-shared", "-o", so, dir / "umami_single.o", *objects, *shared, *exports,
+          "-lm", "-pthread"])   # with LTO the programs' code is made here
     return str(so)
 
 
@@ -622,10 +690,10 @@ def export_parameters(d: dict) -> list:
 
 
 def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, interpreter: bool = False,
-                    cc: Optional[str] = None, cflags: Flags = ("-O2",), device: str = "cpu", cuda_arch: str = "native",
+                    cc: Optional[str] = None, cflags: Optional[Flags] = None, device: str = "cpu", cuda_arch: str = "native",
                     nvcc: Optional[str] = None, gpu_slots: int = 0, gpu_memory: int = GPU_MEMORY_DEFAULT,
                     precision: str = "f64", fmad: Optional[bool] = None, nvflags: Flags = ("-O3",), quiet: bool = False,
-                    jobs: Optional[int] = None, single: bool = False) -> str:
+                    jobs: Optional[int] = None, single: bool = False, fastmath: bool = False) -> str:
     """One UMAMI library per (process, colour flow, permutation) of the artifact's UMAMI provider
     (`metadata`: the artifact's API/umami/metadata.json), its program from the recurrence export
     `export` of the same artifact; written into `dir`, with `dir/umami_pac.json` (the libraries and
@@ -633,7 +701,9 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
 
     `optimize_programs`: the programs after uir.optimize (the default; the same values) or as imported.
     `interpreter`: each program as the UIR interpreter's data instead of straight-line C; `cc` and
-    `cflags` build the libraries. `device = "cuda"`: each program runs on a CUDA GPU (the interpreter,
+    `cflags` build the libraries (default: default_cflags()); the C is compiled with -ffp-contract=off (the
+    values bit for bit), or with `fastmath` -ffp-contract=fast (fused multiply-adds: faster, not the same bits;
+    "fastmath": true in umami_pac.json; nvcc's contraction is `fmad`). `device = "cuda"`: each program runs on a CUDA GPU (the interpreter,
     built by `nvcc` for `cuda_arch`, default "native": this machine's GPU), the libraries still CPU
     providers for MadSpace. The GPU memory and streams are a process-wide pool (`dir/libpacpool.so`,
     with a copy of the CUDA runtime): `gpu_slots` slots (default 0: one per CPU; 1: one call at a time)
@@ -676,6 +746,7 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
     if fmad and precision != "mixed":
         raise UmamiError("fmad = True is not the CPU's bits: precision = mixed only")
     kernels.require_symjit()   # symjit >= 2.29 (the kernels' MIR), before any work
+    cflags = _cflags(cflags, cc)   # the default ones (default_cflags) found once
     export_path = os.path.abspath(export) if isinstance(export, (str, os.PathLike)) else None   # or an export already read
     d = uir.read_export(export)
     meta = read_metadata(metadata, d)
@@ -703,14 +774,14 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
         if single:
             objects = build_single_program(sub, k, lib, uir.optimize(l) if optimize_programs else l, provider,
                                            exported_count, parameters, cc=cc, cflags=cflags, device=device,
-                                           precision=precision)
+                                           precision=precision, fastmath=fastmath)
             if not quiet:
                 print(f"program {k} of {len(libraries)}: {lib.process} {lib.colour} {list(lib.permutation)}", flush=True)
             return objects
         so = build_umami_library(sub, lib, uir.optimize(l) if optimize_programs else l, provider, exported_count, parameters,
                                  cc=cc, cflags=cflags, interpreter=interpreter, device=device, cuda_arch=cuda_arch, nvcc=nvcc,
                                  nvflags=nvflags, gpu_memory=gpu_memory, gpu_slots=gpu_slots, precision=precision, fmad=fmad,
-                                 runtime_dir=dir)
+                                 runtime_dir=dir, fastmath=fastmath)
         if not quiet:
             print(f"library {k} of {len(libraries)}: {lib.process} {lib.colour} {list(lib.permutation)}", flush=True)
         return so
@@ -729,9 +800,11 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
         "artifact_id": d["artifact_id"], "export": export_path, "metadata": os.path.abspath(metadata),
         "particle_count": provider["particle_count"],
     }
+    if fastmath:
+        table["fastmath"] = True   # not the bits of the other builds
     if single:
         so = link_single_library(dir, [o for objects in sos for o in objects], channels, provider, len(libraries), cc=cc,
-                                 cflags=cflags, device=device)
+                                 cflags=cflags, device=device, fastmath=fastmath)
         table.update({
             "single": True,
             "libraries": [{"index": 0, "path": os.path.relpath(so, dir)}],
@@ -771,7 +844,10 @@ def main(argv=None) -> int:
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--jobs", type=int, help="libraries built at a time (default: the CPUs)")
     ap.add_argument("--cc", help="the C compiler, possibly with arguments (default: CC, else cc)")
-    ap.add_argument("--cflags", default="-O2", help="the C compiler's flags (default: -O2)")
+    ap.add_argument("--cflags", default=None,
+                    help="the C compiler's flags (default: -O3, on an x86-64-v3 machine -O3 -march=x86-64-v3 -flto=auto)")
+    ap.add_argument("--fastmath", action="store_true",
+                    help="the C with -ffp-contract=fast (fused multiply-adds): faster, not the same bits")
     ap.add_argument("--nvcc", help="nvcc (default: NVCC, the PATH, else /usr/local/cuda/bin/nvcc)")
     ap.add_argument("--cuda-arch", default="native", help="nvcc's -arch (default: native, this machine's GPU)")
     ap.add_argument("--nvflags", default="-O3", help="nvcc's flags (default: -O3)")
@@ -796,7 +872,8 @@ def main(argv=None) -> int:
         path = umami_libraries(a.export, a.metadata, a.dir, device=a.device, precision=a.precision, interpreter=a.interpreter,
                                optimize_programs=not a.imported, quiet=a.quiet, jobs=a.jobs, cc=a.cc, cflags=a.cflags,
                                nvcc=a.nvcc, cuda_arch=a.cuda_arch, nvflags=a.nvflags, gpu_slots=a.gpu_slots,
-                               gpu_memory=a.gpu_memory, fmad=a.fmad, single=a.single)
+                               gpu_memory=a.gpu_memory, fmad=a.fmad, single=a.single,
+                               fastmath=a.fastmath)
     except (UmamiError, uir.ExportError, uir.InvalidLowered, uir.EncodeError, codegen.CompileError, kernels.KernelCError,
             kernels.MirError, OSError) as e:
         print(f"python -m pacrunner.umami: {e}", file=sys.stderr)
