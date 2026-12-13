@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Optional
 
 from ..uir.types import InputKind, Lowered
 from .common import ArenaIndex
@@ -108,7 +109,8 @@ def packed_c(prog: Lowered, lanes: int, simd: dict) -> str:
 
 def add_packed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
     """the packed VM's files in an interpreter folder (see the module); returns the kernels' objects and the
-    flags of the inlined stubs (uir_stubs.inc, where sjb2asm is found; PACRUNNER_UIR_INLINE=0: none)"""
+    flags of the inlined stubs (uir_stubs.inc, where a disassembler is found, see kernel_text;
+    PACRUNNER_UIR_INLINE=0: none)"""
     import os
     import symjit
     from ..simd import elf
@@ -130,11 +132,11 @@ def add_packed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
         symbol = "pac_v" + k.name                      # pac_vk_<sha16>
         objects.append(folder / elf.write_object(folder, "v" + k.name, symbol, code, isa))
         simd[k.name] = symbol
-        codes[k.name] = code
+        codes[k.name] = (app, code)
         frame = max(frame, elf.stack_bytes(app, lanes))
     flags, kbytes = [], 0
-    if codes and sjb2asm_path() and os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0":
-        text, kbytes, done = inline_stubs(prog, codes, lanes, folder)
+    if codes and os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0":
+        text, kbytes, done = inline_stubs(prog, codes, isa, lanes, folder)
         if done:
             kbytes = (kbytes + 63) // 64 * 64
             (folder / "uir_stubs.inc").write_text(text)
@@ -153,11 +155,12 @@ def add_packed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
 # A symjit SIMD kernel (indirect mode) is a prologue (5 registers saved, each state slice copied into a frame,
 # Mem i at [r13 + VW i]; the stack slots at [rbx + ..], rbx 64-aligned), the body, and an epilogue (the
 # outputs, Mem n_states + j, copied to their slices). The body addresses memory only through r13, rbx and rip
-# (checked): sjb2asm (symjit-utils) lists it as assembler text, and here each [r13 + VW i] becomes the stub's
-# input i where it lives (an arena column: a plane of L, R or D, a form of L or R; a scale or the factor: a
-# broadcast column in the scratch area) or output slot j, each [rbx + ..] a compacted stack slot in the
-# scratch area (r11, 64-aligned in the packed VM's frame), the constants (rip) a copy of the kernel's data
-# area, and the labels the stub's own. The same instructions on the same values: the kernel's bits.
+# (checked): symjit's disassembler (kernel_text; else sjb2asm of symjit-utils) lists it as assembler text, and
+# here each [r13 + VW i] becomes the stub's input i where it lives (an arena column: a plane of L, R or D, a
+# form of L or R; a scale or the factor: a broadcast column in the scratch area) or output slot j, each
+# [rbx + ..] a compacted stack slot in the scratch area (r11, 64-aligned in the packed VM's frame), the
+# constants (rip) a copy of the kernel's data area, and the labels the stub's own. The same instructions on
+# the same values: the kernel's bits.
 #
 # The stub, entered from uirvm_x64_packed.S's .Lkernel (rbx = w, rbp = rfactors, r12 = planes, r13 = VW,
 # r15 = edges; rdi = the row's scale set, rsi = g->scales): its bases (rax D, rcx L, rdx R, r8 L's form,
@@ -175,28 +178,41 @@ class InlineError(ValueError):
 
 
 def sjb2asm_path():
-    """the sjb2asm program (symjit-utils): $PACRUNNER_SJB2ASM, else on PATH; None: no inlining"""
+    """the sjb2asm program (symjit-utils): $PACRUNNER_SJB2ASM, else on PATH; None if neither (kernel_text)"""
     import os
     import shutil
     p = os.environ.get("PACRUNNER_SJB2ASM") or shutil.which("sjb2asm")
     return p if p and os.path.exists(p) else None
 
 
-def kernel_listing(code: bytes, folder) -> tuple[list[str], list[str]]:
-    """a SIMD kernel's machine code as sjb2asm's assembler text: (the body's lines, the data area's lines)"""
+def kernel_text(app: dict, code: bytes, isa: str, folder) -> str:
+    """a SIMD kernel as assembler text: symjit's own disassembler (symjit >= 2.30.0, the labels its assembler
+    named), else sjb2asm on its machine code `code` (labels .L_at_<offset>); InlineError if neither"""
     import subprocess
+    from .compile_simd import jit_listing
+    text = jit_listing(app, isa, folder)
+    if text is not None:
+        return text
+    if not sjb2asm_path():
+        raise InlineError("no disassembler: symjit without `disasm` (< 2.30.0) and no sjb2asm")
     path = Path(folder) / "inline_kernel.bin"
     path.write_bytes(code)
     try:
-        text = subprocess.run([sjb2asm_path(), "--raw", "--arch", "x86_64", "--asm", str(path)], capture_output=True,
+        return subprocess.run([sjb2asm_path(), "--raw", "--arch", "x86_64", "--asm", str(path)], capture_output=True,
                               text=True, check=True).stdout
     finally:
         path.unlink()
+
+
+def kernel_listing(text: str) -> tuple[list[str], list[str]]:
+    """a SIMD kernel's assembler text (kernel_text) split: (the body's lines, the data area's lines)"""
     lines = [l.split("#")[0].strip() for l in text.splitlines()]
     try:
         i = lines.index("{load} mov rbx, rsp")
-        j = next(n for n in range(i, len(lines)) if lines[n] == "{load} xor rax, rax"
-                 and lines[n + 1] == "{load} or r14, r14")
+        # the epilogue: `xor rax, rax`, then `or r14, r14` (symjit's listing labels it between: .L_epilogue)
+        code = [n for n in range(i, len(lines)) if lines[n] and not lines[n].endswith(":")]
+        j = next(n for n, m in zip(code, code[1:]) if lines[n] == "{load} xor rax, rax"
+                 and lines[m] == "{load} or r14, r14")
         d = lines.index(".L_data:")
     except (ValueError, StopIteration) as e:
         raise InlineError("not the shape of a symjit SIMD kernel in indirect mode") from e
@@ -205,8 +221,10 @@ def kernel_listing(code: bytes, folder) -> tuple[list[str], list[str]]:
     return [l for l in lines[i + 1:j] if l], [l for l in lines[d:] if l]
 
 
-def inline_stub(s: int, stub, body: list[str], data_label: str, lanes: int) -> tuple[str, int]:
-    """stub s's code (see above) from its kernel's body; returns (the text, the scratch bytes it uses)"""
+def inline_stub(s: int, stub, body: list[str], data_label: str, lanes: int,
+                data_names: Optional[set] = None) -> tuple[str, int]:
+    """stub s's code (see above) from its kernel's body; returns (the text, the scratch bytes it uses).
+    data_names: the labels of the data area, if known (a reference to another label: InlineError)"""
     vw = 8 * lanes
     nin = len(stub.inputs)
     consts = [j for j, i in enumerate(stub.inputs) if i.kind in (InputKind.SCALE, InputKind.FACTOR)]
@@ -251,9 +269,16 @@ def inline_stub(s: int, stub, body: list[str], data_label: str, lanes: int) -> t
                 return f"[r11 + {cslot[slot] * vw + within}]"
             return where(i, within)
         line = _MEM.sub(sub, line)
-        line = _re.sub(r"\.L_(at_[0-9a-f]+|data|const_\w+?_)\b", lambda m: f".Lk{s}_{m.group(1)}"
-                       if m.group(1).startswith("at_") and m.group(0) in local else f"{data_label}_{m.group(1)}", line)
+        line = _re.sub(r"\.L_\w+", label, line)
         return _re.sub(r"\{(?:disp8|disp32)\} ", "", line)
+
+    def label(m):
+        # the body's own labels become the stub's, the data area's the kernel's copy of it
+        if m.group(0) in local:
+            return f".Lk{s}_{m.group(0)[3:]}"
+        if data_names is not None and m.group(0) not in data_names:
+            raise InlineError(f"the body refers to {m.group(0)}, outside the body and the data area")
+        return f"{data_label}_{m.group(0)[3:]}"
 
     local = {l[:-1] for l in body if l.endswith(":")}
     text = [rewrite(l) if not l.endswith(":") else f".Lk{s}_{l[3:-1]}:" for l in body]
@@ -308,14 +333,14 @@ def inline_stub(s: int, stub, body: list[str], data_label: str, lanes: int) -> t
     return "\n".join(pre + body_text + post), stack_base + len(stack) * vw
 
 
-def inline_stubs(prog: Lowered, codes: dict, lanes: int, folder) -> tuple[str, int, set]:
-    """uir_stubs.inc: the stubs whose kernel (name -> its SIMD machine code in `codes`) inlines; returns (the
-    text, the scratch bytes, the stubs inlined)"""
+def inline_stubs(prog: Lowered, codes: dict, isa: str, lanes: int, folder) -> tuple[str, int, set]:
+    """uir_stubs.inc: the stubs whose kernel (name -> (its application, its SIMD machine code) in `codes`)
+    inlines; returns (the text, the scratch bytes, the stubs inlined)"""
     parts, data, table, kbytes, done = [], [], [], 0, set()
     listings = {}
-    for name, code in codes.items():
+    for name, (app, code) in codes.items():
         try:
-            listings[name] = kernel_listing(code, folder)
+            listings[name] = kernel_listing(kernel_text(app, code, isa, folder))
         except InlineError:
             pass
     labels = {name: f".Lkd{n}" for n, name in enumerate(listings)}
@@ -325,7 +350,9 @@ def inline_stubs(prog: Lowered, codes: dict, lanes: int, folder) -> tuple[str, i
             table.append("    .long .Lkernel_c - .Lstubs_table")
             continue
         try:
-            text, nbytes = inline_stub(s, stub, listings[name][0], labels[name], lanes)
+            body, dlines = listings[name]
+            text, nbytes = inline_stub(s, stub, body, labels[name], lanes,
+                                       {l[:-1] for l in dlines if l.endswith(":")})
         except InlineError:
             table.append("    .long .Lkernel_c - .Lstubs_table")
             continue
@@ -338,7 +365,7 @@ def inline_stubs(prog: Lowered, codes: dict, lanes: int, folder) -> tuple[str, i
             continue
         data += ["    .p2align 6"]
         for l in dlines:
-            l = _re.sub(r"\.L_(at_[0-9a-f]+|data|const_\w+?_)", lambda m: f"{labels[name]}_{m.group(1)}", l)
+            l = _re.sub(r"\.L_\w+", lambda m: f"{labels[name]}_{m.group(0)[3:]}", l)
             data.append(l if l.endswith(":") else "    " + l)
     head = [f"/* the inlined kernel stubs ({len(done)} of {len(prog.stubs)}; codegen/compile_vm_packed.py; "
             "UIR_STUBS_COUNT: the build's -D) */"]
