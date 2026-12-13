@@ -358,16 +358,10 @@ UIR_ASM_FN int uir_asm_kernel(const uir_program *g, const uir_arena *a, const ui
 __attribute__((visibility("hidden"))) int uir_rows_asm(const uir_program *g, const uir_arena *a, double *out);
 
 #ifdef PAC_UIR_PACKED
-/* the packed VM (uirvm_x64_packed.S, plans/uirvm-asm/PACKED.md): a->ld = PAC_UIR_PACKED points, i = 0. The rows
- * it does not run packed yet run here on each lane in turn; a vertex run's sum of lane k at acc + 6 k (the
- * assembly's frame) */
-_Static_assert(sizeof(acc_cplx) == 16, "acc_cplx: uirvm_x64_packed.S");
+/* the packed VM (uirvm_x64_packed.S, plans/uirvm-asm/PACKED.md): a->ld = PAC_UIR_PACKED points, i = 0. SOURCE
+ * and the kernels run here on each lane in turn */
 #define UIR_LANES_FOR(stmt) \
     for (size_t k = 0; k < a->ld; k++) { uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k}; stmt; }
-UIR_ASM_FN void uir_asm_lanes_vertex(const uir_program *g, const uir_arena *a, const uint32_t *w, acc_cplx *acc)
-{
-    UIR_LANES_FOR(run_vertex(g, &lane, w, acc + UIR_MAX_COMPONENTS * k))
-}
 UIR_ASM_FN void uir_asm_lanes_source(const uir_program *g, const uir_arena *a, const uint32_t *w)
 {
     UIR_LANES_FOR(run_source(g, &lane, w))
