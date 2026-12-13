@@ -14,11 +14,12 @@
  *     rbp  g->rfactors ((re, im) pairs: factor x at rbp + 16 x)
  *
  * and the rest in the frame (F_*): g, a, amplitudes + 8 i, the closures' lists, the weights, the double
- * factors, forms + 8 i (component j of form f at + (4 f + j) 8 ld); the vertex runs' sum (acc, 6 x (re, im)
- * double) at [rsp].
+ * factors, forms + 8 i (component j of form f at + (4 f + j) 8 ld), rscales. A fused vertex run's sum
+ * (acc) is in registers, component j in xmm(15 - j): validate allows only vertex rows on one destination
+ * (one shape) inside a run, so no other row runs between its rows. [rsp] (96 bytes) is unused since step 4.
  *
- * Steps 2-3: CLEAR, CLEAR_AMPLITUDE, SCALE, COPY, SCATTER, REDUCE, CLOSURE and the propagators are here;
- * the vertices, SOURCE and the kernels call their C helpers (uirvm.c, uir_asm_<row>).
+ * Steps 2-4: every row but SOURCE and the kernels is here; those two call their C helpers (uirvm.c,
+ * uir_asm_<row>).
  *
  * The arithmetic is pacops' bit for bit: a complex product A B is (A.re B.re - A.im B.im, A.re B.im +
  * A.im B.re), pacops' rmul/mul, computed on (re, im) pairs as A.re (B.re, B.im) addsub A.im (B.im, B.re)
@@ -33,6 +34,7 @@
     .equ G_LIST_FIRST, 104
     .equ G_LIST_FACTOR, 112
     .equ G_WEIGHTS, 176
+    .equ G_RSCALES, 200
     .equ G_RFACTORS, 208
     .equ A_FORMS, 0
     .equ A_AMPLITUDES, 8
@@ -49,6 +51,7 @@
     .equ F_WEIGHTS, 136
     .equ F_FACTORS, 144
     .equ F_FORMS, 152
+    .equ F_RSCALES, 160
     .equ FRAME, 168                     /* 8 (return) + 48 (6 pushes) + 168: rsp is 16-byte aligned */
 
 /* r64 = the address of the first component (re) of edge r64's current: plane edge_start = 2 (edges[e] & 0x7fff) */
@@ -123,6 +126,8 @@ uir_rows_asm:
     mov [rsp + F_WEIGHTS], rax
     mov rax, [rdi + G_FACTORS]
     mov [rsp + F_FACTORS], rax
+    mov rax, [rdi + G_RSCALES]
+    mov [rsp + F_RSCALES], rax
     mov r13, [rsi + A_LD]
     shl r13, 3
     mov rax, [rsi + A_I]
@@ -146,7 +151,7 @@ uir_rows_asm:
     add rcx, rdx
     notrack jmp rcx
 
-/* ---- the rows that call C: fn(g, a, w), a vertex fn(g, a, w, acc) ---------------------------------- */
+/* ---- the rows that call C: fn(g, a, w) ---------------------------------------------------------------- */
 
 .macro ROW fn
     mov rdi, [rsp + F_G]
@@ -156,21 +161,6 @@ uir_rows_asm:
     jmp .Lnext
 .endm
 
-.macro VERTEX fn
-    mov rdi, [rsp + F_G]
-    mov rsi, [rsp + F_A]
-    mov rdx, rbx
-    mov rcx, rsp
-    call \fn@PLT
-    jmp .Lnext
-.endm
-
-.Lv_weyl_vector_a:      VERTEX uir_asm_vertex_weyl_vector_a
-.Lv_weyl_vector_b:      VERTEX uir_asm_vertex_weyl_vector_b
-.Lv_tensor_vector:      VERTEX uir_asm_vertex_tensor_vector
-.Lv_vector_wedge:       VERTEX uir_asm_vertex_vector_wedge
-.Lv_three_vector:       VERTEX uir_asm_vertex_three_vector
-.Lv_three_vector_full:  VERTEX uir_asm_vertex_three_vector_full
 .Lsource:               ROW uir_asm_source
 
 .Lkernel:               /* KERNEL, KERNEL_DIRECT (and, as uirvm.c's chain, opcodes 19-30) */
@@ -417,6 +407,410 @@ uir_rows_asm:
     jnz 1b
     STOREC r10, xmm8
     jmp .Lnext
+
+/* ---- the vertices (uirvm.c's vertex_row, pacops' vertex_*): o = the vertex of l (edge L) and r (edge R),
+ * acc_j += rmul(o_j, s), s = rmul(rscales[T], rfactors[X]); at FIRST acc_j = SET ? -0 : the destination's
+ * component (-0 + c = c bit for bit, so SET is an add too); at LAST acc into the destination.
+ * rax = D's component 0, rdx = l_0, rsi = r_0, rdi = 2 r13 (one component), r10 a scratch pointer;
+ * xmm8/xmm9 = (s.re, s.re)/(s.im, s.im); xmm0-4 the products' scratch. ---------------------------------- */
+
+/* dst = the address of component k (0-5) from base (rdi = one component) */
+.macro CPTR dst, base, k
+    .if \k == 0
+    mov \dst, \base
+    .elseif \k == 1
+    lea \dst, [\base + rdi]
+    .elseif \k == 2
+    lea \dst, [\base + 2 * rdi]
+    .elseif \k == 3
+    lea \dst, [\base + 2 * rdi]
+    add \dst, rdi
+    .elseif \k == 4
+    lea \dst, [\base + 4 * rdi]
+    .else
+    lea \dst, [\base + 4 * rdi]
+    add \dst, rdi
+    .endif
+.endm
+
+/* acc_j (xmm(15 - j)): -0, loaded from r, stored to r, += x */
+.macro ACC_NEG0 j
+    .if \j == 0
+    vmovapd xmm15, [rip + .LNEG_BOTH]
+    .elseif \j == 1
+    vmovapd xmm14, [rip + .LNEG_BOTH]
+    .elseif \j == 2
+    vmovapd xmm13, [rip + .LNEG_BOTH]
+    .elseif \j == 3
+    vmovapd xmm12, [rip + .LNEG_BOTH]
+    .elseif \j == 4
+    vmovapd xmm11, [rip + .LNEG_BOTH]
+    .elseif \j == 5
+    vmovapd xmm10, [rip + .LNEG_BOTH]
+    .endif
+.endm
+
+.macro ACC_LOAD j, r
+    .if \j == 0
+    LOADC xmm15, \r
+    .elseif \j == 1
+    LOADC xmm14, \r
+    .elseif \j == 2
+    LOADC xmm13, \r
+    .elseif \j == 3
+    LOADC xmm12, \r
+    .elseif \j == 4
+    LOADC xmm11, \r
+    .elseif \j == 5
+    LOADC xmm10, \r
+    .endif
+.endm
+
+.macro ACC_STORE j, r
+    .if \j == 0
+    STOREC \r, xmm15
+    .elseif \j == 1
+    STOREC \r, xmm14
+    .elseif \j == 2
+    STOREC \r, xmm13
+    .elseif \j == 3
+    STOREC \r, xmm12
+    .elseif \j == 4
+    STOREC \r, xmm11
+    .elseif \j == 5
+    STOREC \r, xmm10
+    .endif
+.endm
+
+.macro ACC_ADD j, x
+    .if \j == 0
+    vaddpd xmm15, xmm15, \x
+    .elseif \j == 1
+    vaddpd xmm14, xmm14, \x
+    .elseif \j == 2
+    vaddpd xmm13, xmm13, \x
+    .elseif \j == 3
+    vaddpd xmm12, xmm12, \x
+    .elseif \j == 4
+    vaddpd xmm11, xmm11, \x
+    .elseif \j == 5
+    vaddpd xmm10, xmm10, \x
+    .endif
+.endm
+
+.macro VSETUP n
+    FIELD_D eax
+    EDGE_PLANE rax, eax
+    mov edx, [rbx + 4]
+    mov esi, edx
+    and edx, 0x1fff                     /* L */
+    EDGE_PLANE rdx, edx
+    shr esi, 13
+    and esi, 0x1fff                     /* R */
+    EDGE_PLANE rsi, esi
+    lea rdi, [r13 + r13]
+    mov ecx, [rbx]
+    shr ecx, 22
+    shl ecx, 4                          /* T */
+    mov r10, [rsp + F_RSCALES]
+    vmovddup xmm0, [r10 + rcx]
+    vmovddup xmm1, [r10 + rcx + 8]
+    mov ecx, [rbx + 4]
+    shr ecx, 26
+    shl ecx, 4                          /* X */
+    vmovupd xmm2, [rbp + rcx]
+    vpermilpd xmm3, xmm2, 1
+    CMUL xmm4, xmm0, xmm1, xmm2, xmm3, xmm5        /* s = rmul(coupling, factor) */
+    vmovddup xmm8, xmm4
+    vpermilpd xmm9, xmm4, 3
+    mov ecx, [rbx]
+    test ecx, 0x80                      /* FIRST */
+    jz 9f
+    test ecx, 0x40                      /* SET */
+    jz 8f
+    .irp j, 0, 1, 2, 3, 4, 5
+    .if \j < \n
+    ACC_NEG0 \j
+    .endif
+    .endr
+    jmp 9f
+8:
+    .irp j, 0, 1, 2, 3, 4, 5
+    .if \j < \n
+    CPTR r10, rax, \j
+    ACC_LOAD \j, r10
+    .endif
+    .endr
+9:
+.endm
+
+/* LAST: acc into the destination */
+.macro VEND n
+    test dword ptr [rbx], 0x100
+    jz .Lnext
+    .irp j, 0, 1, 2, 3, 4, 5
+    .if \j < \n
+    CPTR r10, rax, \j
+    ACC_STORE \j, r10
+    .endif
+    .endr
+    jmp .Lnext
+.endm
+
+/* dst = rmul(l_a, r_b) (scratch xmm0-4; dst not one of them, or xmm2) */
+.macro PROD dst, a, b
+    CPTR r10, rdx, \a
+    vmovddup xmm0, [r10]
+    vmovddup xmm1, [r10 + r13]
+    CPTR r10, rsi, \b
+    LOADC xmm2, r10
+    vpermilpd xmm3, xmm2, 1
+    CMUL \dst, xmm0, xmm1, xmm2, xmm3, xmm4
+.endm
+
+/* acc_j += rmul(o, s) (scratch xmm2-4) */
+.macro OUT j, o
+    vpermilpd xmm3, \o, 1
+    CMUL xmm2, xmm8, xmm9, \o, xmm3, xmm4
+    ACC_ADD \j, xmm2
+.endm
+
+/* x (op)= i y, etc.: y in place */
+.macro SWAP y
+    vpermilpd \y, \y, 1
+.endm
+
+.Lv_weyl_vector_a:
+    VSETUP 2
+    /* o0 = ((-i l0 r3 - i l1 r1) + l1 r2) + i l0 r0 */
+    PROD xmm6, 0, 3
+    SWAP xmm6
+    vxorpd xmm6, xmm6, [rip + .LNEG_HIGH]          /* rneg(rmul_i(P03)) */
+    PROD xmm5, 1, 1
+    SWAP xmm5
+    vxorpd xmm5, xmm5, [rip + .LNEG_LOW]           /* rmul_i(P11) */
+    vsubpd xmm6, xmm6, xmm5
+    PROD xmm5, 1, 2
+    vaddpd xmm6, xmm6, xmm5
+    PROD xmm5, 0, 0
+    SWAP xmm5
+    vaddsubpd xmm6, xmm6, xmm5
+    OUT 0, xmm6
+    /* o1 = ((-l0 r2 - i l0 r1) + i l1 r0) + i l1 r3 */
+    PROD xmm7, 0, 2
+    vxorpd xmm7, xmm7, [rip + .LNEG_BOTH]
+    PROD xmm5, 0, 1
+    SWAP xmm5
+    vxorpd xmm5, xmm5, [rip + .LNEG_LOW]
+    vsubpd xmm7, xmm7, xmm5
+    PROD xmm5, 1, 0
+    SWAP xmm5
+    vaddsubpd xmm7, xmm7, xmm5
+    PROD xmm5, 1, 3
+    SWAP xmm5
+    vaddsubpd xmm7, xmm7, xmm5
+    OUT 1, xmm7
+    VEND 2
+
+.Lv_weyl_vector_b:
+    VSETUP 2
+    /* o0 = ((-l1 r2 + i l0 r0) + i l0 r3) + i l1 r1 */
+    PROD xmm6, 1, 2
+    vxorpd xmm6, xmm6, [rip + .LNEG_BOTH]
+    PROD xmm5, 0, 0
+    SWAP xmm5
+    vaddsubpd xmm6, xmm6, xmm5
+    PROD xmm5, 0, 3
+    SWAP xmm5
+    vaddsubpd xmm6, xmm6, xmm5
+    PROD xmm5, 1, 1
+    SWAP xmm5
+    vaddsubpd xmm6, xmm6, xmm5
+    OUT 0, xmm6
+    /* o1 = ((-i l1 r3 + l0 r2) + i l0 r1) + i l1 r0 */
+    PROD xmm7, 1, 3
+    SWAP xmm7
+    vxorpd xmm7, xmm7, [rip + .LNEG_HIGH]
+    PROD xmm5, 0, 2
+    vaddpd xmm7, xmm7, xmm5
+    PROD xmm5, 0, 1
+    SWAP xmm5
+    vaddsubpd xmm7, xmm7, xmm5
+    PROD xmm5, 1, 0
+    SWAP xmm5
+    vaddsubpd xmm7, xmm7, xmm5
+    OUT 1, xmm7
+    VEND 2
+
+/* o_j = (P(a0, b0) op1 P(a1, b1)) op2 P(a2, b2) */
+.macro TV3 j, a0, b0, op1, a1, b1, op2, a2, b2
+    PROD xmm6, \a0, \b0
+    PROD xmm5, \a1, \b1
+    \op1 xmm6, xmm6, xmm5
+    PROD xmm5, \a2, \b2
+    \op2 xmm6, xmm6, xmm5
+    OUT \j, xmm6
+.endm
+
+.Lv_tensor_vector:
+    VSETUP 4
+    TV3 0, 0, 1, vaddpd, 1, 2, vaddpd, 2, 3
+    TV3 1, 0, 0, vaddpd, 3, 2, vaddpd, 4, 3
+    TV3 2, 1, 0, vsubpd, 3, 1, vaddpd, 5, 3
+    TV3 3, 2, 0, vsubpd, 4, 1, vsubpd, 5, 2
+    VEND 4
+
+.macro WEDGE j, a, b
+    PROD xmm6, \a, \b
+    PROD xmm5, \b, \a
+    vsubpd xmm6, xmm6, xmm5
+    OUT \j, xmm6
+.endm
+
+.Lv_vector_wedge:
+    VSETUP 6
+    WEDGE 0, 0, 1
+    WEDGE 1, 0, 2
+    WEDGE 2, 0, 3
+    WEDGE 3, 1, 2
+    WEDGE 4, 1, 3
+    WEDGE 5, 2, 3
+    VEND 6
+
+/* the three-vector vertices: rcx = u (L's form, component 0), r8 = u + 2 r13 (component 2); r9, r11 = v (R's) */
+.macro FORMS_UV
+    mov ecx, [rbx + 4]
+    mov r9d, ecx
+    and ecx, 0x1fff
+    mov ecx, [r15 + 4 * rcx]
+    shr ecx, 15
+    and ecx, 0xff
+    shl ecx, 2
+    imul rcx, r13
+    add rcx, [rsp + F_FORMS]
+    lea r8, [rcx + 2 * r13]
+    shr r9d, 13
+    and r9d, 0x1fff
+    mov r9d, [r15 + 4 * r9]
+    shr r9d, 15
+    and r9d, 0xff
+    shl r9d, 2
+    imul r9, r13
+    add r9, [rsp + F_FORMS]
+    lea r11, [r9 + 2 * r13]
+.endm
+
+/* the address of a form's component j: [FC base, base2, j] */
+.macro FC dst, base, base2, j
+    .if \j == 0
+    lea \dst, [\base]
+    .elseif \j == 1
+    lea \dst, [\base + r13]
+    .elseif \j == 2
+    lea \dst, [\base2]
+    .else
+    lea \dst, [\base2 + r13]
+    .endif
+.endm
+
+/* lr = dot(l, r) into xmm5 (((P00 - P11) - P22) - P33) */
+.macro DOT_LR
+    PROD xmm5, 0, 0
+    PROD xmm6, 1, 1
+    vsubpd xmm5, xmm5, xmm6
+    PROD xmm6, 2, 2
+    vsubpd xmm5, xmm5, xmm6
+    PROD xmm6, 3, 3
+    vsubpd xmm5, xmm5, xmm6
+.endm
+
+/* dst = dot_real(x (base pointer xb), w): (((x0 w0 - x1 w1) - x2 w2) - x3 w3), w_j = (w_j, w_j) from `wj` (a
+ * macro leaving it in xmm1) */
+.macro DOT_REAL dst, xb, wj
+    .irp j, 0, 1, 2, 3
+    CPTR r10, \xb, \j
+    LOADC xmm0, r10
+    \wj \j
+    .if \j == 0
+    vmulpd \dst, xmm0, xmm1
+    .else
+    vmulpd xmm0, xmm0, xmm1
+    vsubpd \dst, \dst, xmm0
+    .endif
+    .endr
+.endm
+
+.macro W_V j                            /* v_j */
+    FC r10, r9, r11, \j
+    vmovddup xmm1, [r10]
+.endm
+.macro W_U j                            /* u_j */
+    FC r10, rcx, r8, \j
+    vmovddup xmm1, [r10]
+.endm
+.macro W_UV2 j                          /* u_j + 2 v_j */
+    FC r10, r9, r11, \j
+    vmovsd xmm1, [r10]
+    vaddsd xmm1, xmm1, xmm1
+    FC r10, rcx, r8, \j
+    vaddsd xmm1, xmm1, [r10]
+    vmovddup xmm1, xmm1
+.endm
+.macro W_2UV j                          /* 2 u_j + v_j */
+    FC r10, rcx, r8, \j
+    vmovsd xmm1, [r10]
+    vaddsd xmm1, xmm1, xmm1
+    FC r10, r9, r11, \j
+    vaddsd xmm1, xmm1, [r10]
+    vmovddup xmm1, xmm1
+.endm
+
+/* o_j = radd(rmulr(lr, u_j - v_j), m (rmul(a, r_j) - rmul(b, l_j), x 2 if `twice`)); lr = xmm5, a = xmm10/xmm11,
+ * b = xmm6/xmm7 (broadcast) */
+.macro THREE_OUT j, twice
+    FC r10, rcx, r8, \j
+    vmovsd xmm0, [r10]
+    FC r10, r9, r11, \j
+    vsubsd xmm0, xmm0, [r10]
+    vmovddup xmm0, xmm0
+    vmulpd xmm1, xmm5, xmm0             /* rmulr(lr, u_j - v_j) */
+    CPTR r10, rsi, \j
+    LOADC xmm2, r10
+    vpermilpd xmm3, xmm2, 1
+    CMUL xmm2, xmm10, xmm11, xmm2, xmm3, xmm4       /* rmul(a, r_j) */
+    CPTR r10, rdx, \j
+    LOADC xmm3, r10
+    vpermilpd xmm0, xmm3, 1
+    CMUL xmm3, xmm6, xmm7, xmm3, xmm0, xmm4         /* rmul(b, l_j) */
+    vsubpd xmm2, xmm2, xmm3
+    .if \twice
+    vaddpd xmm2, xmm2, xmm2             /* rmulr(, 2): exact */
+    .endif
+    vaddpd xmm1, xmm1, xmm2
+    OUT \j, xmm1
+.endm
+
+.macro THREE wl, wr, twice
+    VSETUP 4
+    FORMS_UV
+    DOT_LR                              /* xmm5 = l.r */
+    DOT_REAL xmm6, rdx, \wl             /* l.v (l.(u + 2 v)) */
+    DOT_REAL xmm7, rsi, \wr             /* r.u (r.(2 u + v)) */
+    vmovddup xmm10, xmm6
+    vpermilpd xmm11, xmm6, 3
+    vpermilpd xmm6, xmm7, 0
+    vpermilpd xmm7, xmm7, 3
+    .irp j, 0, 1, 2, 3
+    THREE_OUT \j, \twice
+    .endr
+    VEND 4
+.endm
+
+.Lv_three_vector:
+    THREE W_V, W_U, 1
+
+.Lv_three_vector_full:
+    THREE W_UV2, W_2UV, 0
 
 /* ---- the propagators (pacops' propagator_*): k = form edge_form(D), n = 1 / (((k0 k0 - k1 k1) - k2 k2) - k3 k3)
  * in double, the numerators o from the current's components c (in the C's order: x k_j is a lane multiply,
