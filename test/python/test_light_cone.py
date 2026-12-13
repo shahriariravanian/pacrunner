@@ -12,6 +12,7 @@ RustiCol's own binary64 functions at 512 momenta, most of them near that axis (t
 """
 
 import ctypes
+import ctypes.util
 import platform
 import shutil
 import subprocess
@@ -31,8 +32,9 @@ HAVE_CC = bool(shutil.which("cc"))
 HAVE_SYMJIT = kernels.symjit_problem() is None
 GLIBC = platform.system() == "Linux" and platform.libc_ver()[0] == "glibc"
 # glibc's hypot without fma, the one pac_hypot copies: where fma is fast (__FP_FAST_FMA: aarch64, ...) glibc
-# builds another kernel, sqrt(fma(..)), which differs in the last bit for ~12% of arguments
+# builds another kernel, sqrt(fma(..)), which differs in the last bit for ~12% of arguments, as macOS's does
 GLIBC_HYPOT_NO_FMA = GLIBC and platform.machine() in ("x86_64", "i686", "i386")
+LIBM = ctypes.util.find_library("m") or ("libm.so.6" if GLIBC else None)
 
 # the fixture's columns: for h = -1, 1 (48 doubles each): quark_dirac, antiquark_dirac, quark_dirac_massive,
 # antiquark_dirac_massive (8 each), then for ch = -1, 1: weyl_particle, weyl_antiparticle (4 each)
@@ -68,9 +70,10 @@ def build_pacops(folder):
 class Hypot(unittest.TestCase):
     """pac_hypot is static: a copy of pacops.c with it exported"""
 
-    @unittest.skipUnless(GLIBC_HYPOT_NO_FMA,
-                         "glibc's hypot without fma (x86) is the reference (Rust's f64::hypot calls it on Linux)")
+    @unittest.skipUnless(LIBM, "no C math library to compare with")
     def test_is_the_c_library_s(self):
+        """the C library's hypot (Rust's f64::hypot calls it): bit for bit with glibc's without fma (x86 Linux),
+        within 1 ulp elsewhere (glibc's fma kernel on Linux AArch64, macOS's): an accepted deviation"""
         with tempfile.TemporaryDirectory() as d:
             src = (_env.C_DIR / "pacops.c").read_text().replace(
                 "PAC_FN static double pac_hypot(", "double pac_hypot(")
@@ -79,7 +82,7 @@ class Hypot(unittest.TestCase):
             subprocess.run(["cc", "-O2", "-std=c99", "-ffp-contract=off", "-fPIC", "-shared", "-I", str(_env.C_DIR),
                             "-o", str(so), str(Path(d, "h.c")), "-lm"], check=True)
             lib = ctypes.CDLL(str(so))
-            libm = ctypes.CDLL("libm.so.6")
+            libm = ctypes.CDLL(LIBM)
             for f in (lib.pac_hypot, libm.hypot):
                 f.restype, f.argtypes = ctypes.c_double, [ctypes.c_double, ctypes.c_double]
             rng = np.random.default_rng(7)
@@ -90,8 +93,15 @@ class Hypot(unittest.TestCase):
             near = rng.uniform(-300, 300, (n, 2))
             pairs = [(a, b) for a, b in zip(x, y) if np.isfinite(a)] + [tuple(p) for p in near]
             pairs += [(0.0, 0.0), (-0.0, 3.0), (3.0, 4.0), (5e-324, 5e-324), (1.7e308, 1.7e308), (2.0 ** -507, 2.0 ** -505)]
-            bad = [(a, b) for a, b in pairs if lib.pac_hypot(a, b) != libm.hypot(a, b)]
-            self.assertEqual(bad, [])
+            ours = np.array([lib.pac_hypot(a, b) for a, b in pairs])
+            theirs = np.array([libm.hypot(a, b) for a, b in pairs])
+            # ulps apart (hypot >= 0: the bits as integers are monotonic)
+            ulps = np.abs(ours.view(np.int64) - theirs.view(np.int64))
+            tolerance = 0 if GLIBC_HYPOT_NO_FMA else 1
+            bad = [(pairs[k], ours[k], theirs[k]) for k in np.nonzero(ulps > tolerance)[0][:10]]
+            self.assertEqual(bad, [], f"{int((ulps > tolerance).sum())} of {len(pairs)} more than {tolerance} ulp apart")
+            if tolerance:
+                print(f"\n  pac_hypot vs {LIBM}: {int((ulps > 0).sum())} of {len(pairs)} differ by 1 ulp", file=sys.stderr)
 
 
 @unittest.skipUnless(HAVE_CC, "no cc")
