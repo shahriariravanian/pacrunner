@@ -14,10 +14,11 @@
  *     rbp  g->rfactors ((re, im) pairs: factor x at rbp + 16 x)
  *
  * and the rest in the frame (F_*): g, a, amplitudes + 8 i, the closures' lists, the weights, the double
- * factors; the vertex runs' sum (acc, 6 x (re, im) double) at [rsp].
+ * factors, forms + 8 i (component j of form f at + (4 f + j) 8 ld); the vertex runs' sum (acc, 6 x (re, im)
+ * double) at [rsp].
  *
- * Step 2: CLEAR, CLEAR_AMPLITUDE, SCALE, COPY, SCATTER, REDUCE and CLOSURE are here; the vertices,
- * propagators, SOURCE and the kernels call their C helpers (uirvm.c, uir_asm_<row>).
+ * Steps 2-3: CLEAR, CLEAR_AMPLITUDE, SCALE, COPY, SCATTER, REDUCE, CLOSURE and the propagators are here;
+ * the vertices, SOURCE and the kernels call their C helpers (uirvm.c, uir_asm_<row>).
  *
  * The arithmetic is pacops' bit for bit: a complex product A B is (A.re B.re - A.im B.im, A.re B.im +
  * A.im B.re), pacops' rmul/mul, computed on (re, im) pairs as A.re (B.re, B.im) addsub A.im (B.im, B.re)
@@ -33,6 +34,7 @@
     .equ G_LIST_FACTOR, 112
     .equ G_WEIGHTS, 176
     .equ G_RFACTORS, 208
+    .equ A_FORMS, 0
     .equ A_AMPLITUDES, 8
     .equ A_PLANES, 16
     .equ A_LD, 24
@@ -46,6 +48,7 @@
     .equ F_LIST_FACTOR, 128
     .equ F_WEIGHTS, 136
     .equ F_FACTORS, 144
+    .equ F_FORMS, 152
     .equ FRAME, 168                     /* 8 (return) + 48 (6 pushes) + 168: rsp is 16-byte aligned */
 
 /* r64 = the address of the first component (re) of edge r64's current: plane edge_start = 2 (edges[e] & 0x7fff) */
@@ -126,6 +129,9 @@ uir_rows_asm:
     shl rax, 3
     mov r12, [rsi + A_PLANES]
     add r12, rax
+    mov rcx, [rsi + A_FORMS]
+    add rcx, rax
+    mov [rsp + F_FORMS], rcx
     add rax, [rsi + A_AMPLITUDES]
     mov [rsp + F_AMP], rax
     jmp .Lloop
@@ -165,9 +171,6 @@ uir_rows_asm:
 .Lv_vector_wedge:       VERTEX uir_asm_vertex_vector_wedge
 .Lv_three_vector:       VERTEX uir_asm_vertex_three_vector
 .Lv_three_vector_full:  VERTEX uir_asm_vertex_three_vector_full
-.Lp_weyl_a:             ROW uir_asm_propagator_weyl_a
-.Lp_weyl_b:             ROW uir_asm_propagator_weyl_b
-.Lp_vector:             ROW uir_asm_propagator_vector
 .Lsource:               ROW uir_asm_source
 
 .Lkernel:               /* KERNEL, KERNEL_DIRECT (and, as uirvm.c's chain, opcodes 19-30) */
@@ -415,6 +418,127 @@ uir_rows_asm:
     STOREC r10, xmm8
     jmp .Lnext
 
+/* ---- the propagators (pacops' propagator_*): k = form edge_form(D), n = 1 / (((k0 k0 - k1 k1) - k2 k2) - k3 k3)
+ * in double, the numerators o from the current's components c (in the C's order: x k_j is a lane multiply,
+ * i z a swap and a sign, x + i y = addsub(x, swap(y))), then out = rmul(o, s), s = f n (vector: rmul(f, -i) n).
+ * rax = the current, xmm8-11 = (k_j, k_j), xmm12 = (n, n), xmm6/xmm7 = (s.re, s.re)/(s.im, s.im) ------------ */
+.macro PROPAGATOR_SETUP
+    FIELD_D eax
+    mov ecx, eax
+    EDGE_PLANE rax, eax
+    mov ecx, [r15 + 4 * rcx]
+    shr ecx, 15
+    and ecx, 0xff                       /* edge_form(D) */
+    shl ecx, 2
+    imul rcx, r13
+    add rcx, [rsp + F_FORMS]            /* the form's component 0 */
+    vmovddup xmm8, [rcx]
+    vmovddup xmm9, [rcx + r13]
+    lea rcx, [rcx + 2 * r13]
+    vmovddup xmm10, [rcx]
+    vmovddup xmm11, [rcx + r13]
+    vmulsd xmm0, xmm8, xmm8
+    vmulsd xmm1, xmm9, xmm9
+    vsubsd xmm0, xmm0, xmm1
+    vmulsd xmm1, xmm10, xmm10
+    vsubsd xmm0, xmm0, xmm1
+    vmulsd xmm1, xmm11, xmm11
+    vsubsd xmm0, xmm0, xmm1
+    vmovsd xmm1, [rip + .LONE]
+    vdivsd xmm0, xmm1, xmm0
+    vmovddup xmm12, xmm0
+    FACTOR
+.endm
+
+/* the two Weyl components c0 (xmm0, swapped xmm2) at rax, c1 (xmm1, swapped xmm3) at rdx; s = f n */
+.macro WEYL_SETUP
+    PROPAGATOR_SETUP
+    vmulpd xmm5, xmm5, xmm12            /* s = rmulr(f, n) */
+    vmovddup xmm6, xmm5
+    vpermilpd xmm7, xmm5, 3
+    lea rdx, [rax + 2 * r13]
+    LOADC xmm0, rax
+    LOADC xmm1, rdx
+    vpermilpd xmm2, xmm0, 1
+    vpermilpd xmm3, xmm1, 1
+.endm
+
+/* out0 = rmul(o0 (xmm4), s), out1 = rmul(o1 (xmm14), s) */
+.macro WEYL_STORE
+    vpermilpd xmm13, xmm4, 1
+    CMUL xmm0, xmm6, xmm7, xmm4, xmm13, xmm15
+    STOREC rax, xmm0
+    vpermilpd xmm13, xmm14, 1
+    CMUL xmm1, xmm6, xmm7, xmm14, xmm13, xmm15
+    STOREC rdx, xmm1
+    jmp .Lnext
+.endm
+
+.Lp_weyl_a:
+    WEYL_SETUP
+    /* o0 = ((-i c0 k3 - i c1 k1) + c1 k2) + i c0 k0 */
+    vmulpd xmm4, xmm2, xmm11
+    vxorpd xmm4, xmm4, [rip + .LNEG_HIGH]          /* rneg(rmul_i(c0 k3)) */
+    vmulpd xmm13, xmm3, xmm9
+    vxorpd xmm13, xmm13, [rip + .LNEG_LOW]         /* rmul_i(c1 k1) */
+    vsubpd xmm4, xmm4, xmm13
+    vmulpd xmm13, xmm1, xmm10
+    vaddpd xmm4, xmm4, xmm13                       /* + c1 k2 */
+    vmulpd xmm13, xmm2, xmm8
+    vaddsubpd xmm4, xmm4, xmm13                    /* + i c0 k0 */
+    /* o1 = ((-c0 k2 - i c0 k1) + i c1 k0) + i c1 k3 */
+    vmulpd xmm14, xmm0, xmm10
+    vxorpd xmm14, xmm14, [rip + .LNEG_BOTH]        /* rneg(c0 k2) */
+    vmulpd xmm13, xmm2, xmm9
+    vxorpd xmm13, xmm13, [rip + .LNEG_LOW]         /* rmul_i(c0 k1) */
+    vsubpd xmm14, xmm14, xmm13
+    vmulpd xmm13, xmm3, xmm8
+    vaddsubpd xmm14, xmm14, xmm13                  /* + i c1 k0 */
+    vmulpd xmm13, xmm3, xmm11
+    vaddsubpd xmm14, xmm14, xmm13                  /* + i c1 k3 */
+    WEYL_STORE
+
+.Lp_weyl_b:
+    WEYL_SETUP
+    /* o0 = ((-c1 k2 + i c0 k0) + i c0 k3) + i c1 k1 */
+    vmulpd xmm4, xmm1, xmm10
+    vxorpd xmm4, xmm4, [rip + .LNEG_BOTH]          /* rneg(c1 k2) */
+    vmulpd xmm13, xmm2, xmm8
+    vaddsubpd xmm4, xmm4, xmm13
+    vmulpd xmm13, xmm2, xmm11
+    vaddsubpd xmm4, xmm4, xmm13
+    vmulpd xmm13, xmm3, xmm9
+    vaddsubpd xmm4, xmm4, xmm13
+    /* o1 = ((-i c1 k3 + c0 k2) + i c0 k1) + i c1 k0 */
+    vmulpd xmm14, xmm3, xmm11
+    vxorpd xmm14, xmm14, [rip + .LNEG_HIGH]        /* rneg(rmul_i(c1 k3)) */
+    vmulpd xmm13, xmm0, xmm10
+    vaddpd xmm14, xmm14, xmm13
+    vmulpd xmm13, xmm2, xmm9
+    vaddsubpd xmm14, xmm14, xmm13
+    vmulpd xmm13, xmm3, xmm8
+    vaddsubpd xmm14, xmm14, xmm13
+    WEYL_STORE
+
+.Lp_vector:                             /* out_j = rmul(c_j, s), s = rmulr(rmul(f, (0, -1)), n) */
+    PROPAGATOR_SETUP
+    vmovapd xmm0, [rip + .LMINUS_I]
+    vpermilpd xmm1, xmm0, 1
+    CMUL xmm5, xmm6, xmm7, xmm0, xmm1, xmm3
+    vmulpd xmm5, xmm5, xmm12
+    vmovddup xmm6, xmm5
+    vpermilpd xmm7, xmm5, 3
+    lea rdx, [r13 + r13]
+    mov ecx, 4
+1:  LOADC xmm0, rax
+    vpermilpd xmm1, xmm0, 1
+    CMUL xmm2, xmm6, xmm7, xmm0, xmm1, xmm3
+    STOREC rax, xmm2
+    add rax, rdx
+    dec ecx
+    jnz 1b
+    jmp .Lnext
+
 /* ---- END -------------------------------------------------------------------------------------------- */
 .Lend:
     xor eax, eax
@@ -436,6 +560,10 @@ uir_rows_asm:
     .quad 0x8000000000000000, 0x8000000000000000
 .LNEG_LOW:
     .quad 0x8000000000000000, 0
+.LNEG_HIGH:
+    .quad 0, 0x8000000000000000
+.LMINUS_I:                              /* (0, -1) */
+    .quad 0, 0xbff0000000000000
 .LONE:
     .quad 0x3ff0000000000000
 .LMINUS_ONE:
