@@ -445,3 +445,27 @@ PAC_FN int uir_run(const uir_program *g, const uir_arena *a, const double *momen
 {
     return uir_run_layout(g, a, momenta, 4 * a->ld, a->ld, out);
 }
+
+#if defined(PAC_UIR_PACKED) && !defined(__CUDACC__)
+/* EXPERIMENTAL (branch asm, plans/uirvm-asm/PACKED.md): a block of a->ld points (lanes) of a SIMD chunk, as
+ * umami_pac.c's PAC_SIMD path calls a kernel. The arena holds the block (ld = the lanes, i = 0; zero before
+ * the call); component j of leg l of lane k at momenta[(4 l + j) chunk + k], output h of lane k to
+ * out[h chunk + k]. Step 1: the scalar uir_rows on each lane in turn. Returns 0, or the first failing
+ * kernel's status. */
+PAC_FN int uir_run_lanes(const uir_program *g, const uir_arena *a, const double *momenta, size_t chunk, double *out)
+{
+    size_t const lanes = a->ld;
+    double o[g->outputs * lanes];   /* the block's outputs, h at o[h lanes + k] */
+    for (size_t k = 0; k < lanes; k++) {
+        uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k};
+        uir_forms_layout(g, &lane, momenta + k, 4 * chunk, chunk);
+        for (uint32_t h = 0; h < g->outputs; h++) o[h * lanes + k] = 0.0;
+        int status = uir_rows(g, &lane, o + k);
+        if (status != 0) return status;
+        uir_group(g, &lane, o + k);
+    }
+    for (uint32_t h = 0; h < g->outputs; h++)
+        for (size_t k = 0; k < lanes; k++) out[h * chunk + k] = o[h * lanes + k];
+    return 0;
+}
+#endif
