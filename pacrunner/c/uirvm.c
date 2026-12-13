@@ -381,18 +381,8 @@ UIR_ASM_FN void uir_asm_lanes_source(const uir_program *g, const uir_arena *a, c
 {
     UIR_LANES_FOR(run_source(g, &lane, w))
 }
-#ifdef UIR_ASM_MIXED
-/* the mixed packed VM's rows not (yet) in its assembly, each lane in turn: a vertex row (acc: each lane's sum
- * of the run, UIR_MAX_COMPONENTS a lane, kept in the VM's frame between the run's rows) and a propagator */
-_Static_assert(sizeof(acc_cplx) <= 16, "the mixed packed VM's frame: 96 bytes a lane for the vertex sums");
-UIR_ASM_FN void uir_asm_lanes_vertex(const uir_program *g, const uir_arena *a, const uint32_t *w, acc_cplx *acc)
-{
-    UIR_LANES_FOR(run_vertex(g, &lane, w, acc + k * UIR_MAX_COMPONENTS))
-}
-UIR_ASM_FN void uir_asm_lanes_propagator(const uir_program *g, const uir_arena *a, const uint32_t *w)
-{
-    UIR_LANES_FOR(run_propagator(g, &lane, w))
-}
+#if defined(UIR_ASM_MIXED) && defined(PAC_ACC64)
+#error "the mixed packed VM (uirvm_x64_mixed.S) sums the vertices in floats: no PAC_ACC64"
 #endif
 /* a packed stub's output pair into component `component` of its current on the block's lanes (o: re, im
  * columns): uir_output's operations, the row decoded once */
