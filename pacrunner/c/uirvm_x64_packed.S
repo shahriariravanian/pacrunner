@@ -37,9 +37,13 @@
     /* uir_program and uir_arena (uirvm.h; uirvm.c asserts them) */
     .equ G_ROWS, 24
     .equ G_EDGES, 40
+    .equ G_SCALES, 48
     .equ G_FACTORS, 56
     .equ G_LIST_FIRST, 104
     .equ G_LIST_FACTOR, 112
+    .equ G_SCALESET_FIRST, 152
+    .equ G_SCALESET_SCALE, 160
+    .equ G_INSTANCE, 168
     .equ G_WEIGHTS, 176
     .equ G_RSCALES, 200
     .equ G_RFACTORS, 208
@@ -60,7 +64,11 @@
     .equ F_FACTORS, ACCB + 48
     .equ F_FORMS, ACCB + 56
     .equ F_RSCALES, ACCB + 64
-    .equ FRAME, ACCB + 72               /* 8 (return) + 48 (6 pushes) + FRAME: rsp is 16-byte aligned */
+#ifndef UIR_KSTACK_BYTES
+#define UIR_KSTACK_BYTES 0              /* the inlined kernels' scratch (uir_stubs.inc; a multiple of 64) */
+#endif
+    .equ F_KS, ACCB + 72                /* aligned up to 64 where used */
+    .equ FRAME, ACCB + 72 + UIR_KSTACK_BYTES + 64   /* 8 (return) + 48 (6 pushes) + FRAME: 16-byte aligned */
 
 /* r64 = the address of the first component (re) of edge r64's current: plane edge_start = 2 (edges[e] & 0x7fff) */
 .macro EDGE_PLANE r64, r32
@@ -176,6 +184,27 @@ uir_rows_packed:
 .Lsource:               LANES_ROW uir_asm_lanes_source
 
 .Lkernel:               /* KERNEL, KERNEL_DIRECT (and, as uirvm.c's chain, opcodes 19-30) */
+#ifdef UIR_STUBS
+    /* the row's stub (g->instance[2 T]) inlined (uir_stubs.inc): rdi = its scale set, rsi = g->scales */
+    mov eax, [rbx]
+    shr eax, 22                         /* T */
+    mov rdx, [rsp + F_G]
+    mov rcx, [rdx + G_INSTANCE]
+    mov r8d, [rcx + 8 * rax]            /* the stub */
+    mov r9d, [rcx + 8 * rax + 4]        /* its scale set */
+    mov rcx, [rdx + G_SCALESET_FIRST]
+    mov r9d, [rcx + 4 * r9]
+    mov rcx, [rdx + G_SCALESET_SCALE]
+    lea rdi, [rcx + 4 * r9]
+    mov rsi, [rdx + G_SCALES]
+    cmp r8d, UIR_STUBS_COUNT
+    jae .Lkernel_c
+    lea rdx, [rip + .Lstubs_table]
+    movsxd rcx, dword ptr [rdx + 4 * r8]
+    add rcx, rdx
+    notrack jmp rcx
+#endif
+.Lkernel_c:
     vzeroupper
     mov rdi, [rsp + F_G]
     mov rsi, [rsp + F_A]
@@ -184,6 +213,10 @@ uir_rows_packed:
     test eax, eax
     jz .Lnext
     jmp .Lreturn                        /* the kernel's status */
+
+#ifdef UIR_STUBS
+#include "uir_stubs.inc"
+#endif
 
 /* ---- CLEAR: N components of edge D's current = 0 ---------------------------------------------------- */
 .Lclear:

@@ -491,7 +491,9 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
                 from .codegen.compile_vm_packed import LANES, add_packed
                 shutil.copyfile(C_DIR / "uirvm_x64_packed.S", dir / "uirvm_x64_packed.S")
                 sources.append(dir / "uirvm_x64_packed.S")
-                sources += add_packed(dir, l, mode)   # kernel.h, the kernels' objects, runner.c's packed part
+                objects, inline = add_packed(dir, l, mode)   # kernel.h, the kernels' objects, runner.c's packed part
+                sources += objects
+                asm += inline                                # the kernels inlined (uir_stubs.inc)
                 needs = "AVX-512 F and DQ" if mode == "avx512" else "AVX2 and FMA"
                 asm += [f"-DPAC_UIR_PACKED={LANES[mode]}", "-DPAC_SIMD", f"-DPAC_SIMD_ISA_{mode.upper()}=1",
                         f'-DPAC_SIMD_DEVICE="cpu-vm-{mode}"', f'-DPAC_SIMD_NEEDS="{needs}"', "-pthread"]

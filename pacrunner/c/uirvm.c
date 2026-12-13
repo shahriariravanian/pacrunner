@@ -347,6 +347,9 @@ _Static_assert(offsetof(uir_program, rows) == 24 && offsetof(uir_program, edges)
                offsetof(uir_program, list_factor) == 112 && offsetof(uir_program, weights) == 176 &&
                offsetof(uir_program, rscales) == 200 && offsetof(uir_program, rfactors) == 208,
                "uir_program: uirvm_x64.s");
+_Static_assert(offsetof(uir_program, scales) == 48 && offsetof(uir_program, scaleset_first) == 152 &&
+               offsetof(uir_program, scaleset_scale) == 160 && offsetof(uir_program, instance) == 168,
+               "uir_program: uirvm_x64_packed.S's offsets");
 _Static_assert(offsetof(uir_arena, forms) == 0 && offsetof(uir_arena, amplitudes) == 8 &&
                offsetof(uir_arena, planes) == 16 && offsetof(uir_arena, ld) == 24 && offsetof(uir_arena, i) == 32,
                "uir_arena: uirvm_x64.s");
