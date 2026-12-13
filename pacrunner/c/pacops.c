@@ -12,9 +12,10 @@ PAC_FN void scalar(double *out) { put(out, 0, cx(1.0, 0.0)); }
 
 /* ---- hypot and the near-axis light-cone forms (wavefunctions.rs, since MadGraph7 dbcca73194) ----
  * pac_hypot is glibc's hypot (2.35 on: Borges' corrected sqrt(ax² + ay²) without fma, power-of-two
- * scaling at the ends of the range), which Rust's f64::hypot calls on Linux: the same bits from every
+ * scaling at the ends of the range), which Rust's f64::hypot calls on Linux x86-64: the same bits from every
  * C compiler and from nvcc --fmad=false, and the SIMD library's (simd/library.py, _hypot). On purpose on every
- * platform: macOS's hypot (Rust's there) differs in the last bit for ~11% of arguments, so on a Mac the near-axis
+ * platform: macOS's hypot (Rust's there) differs in the last bit for ~11% of arguments, and so does glibc's on
+ * Linux AArch64 (~12%: with fast fma, glibc builds the kernel sqrt(fma(..)) instead), so there the near-axis
  * sources can differ from the stock library's in the last bits, but every pacrunner device agrees bit for bit. */
 
 PAC_FN static double hypot_kernel(double ax, double ay)

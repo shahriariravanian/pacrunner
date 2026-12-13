@@ -25,7 +25,9 @@ The arena is strided about a third of the time (`ld` 1–5, the program run at a
 VM's result is compared **bit for bit** with a reference that executes the same rows from their
 fields (not from the encoded words), calling pacops' functions on the gathered operands. The
 comparison covers the whole arena (every plane and amplitude, and every point of a strided arena),
-so a row that writes outside its target fails too. Compile flags must keep `-ffp-contract=off`
+so a row that writes outside its target fails too. Any two NaNs compare (and hash) as equal: a
+NaN's sign and payload depend on the order in which the compiler takes an operation's operands.
+Compile flags must keep `-ffp-contract=off`
 (`PACFLAGS` in the Makefile).
 
 The data is random but chosen to reach the special paths:
@@ -38,8 +40,8 @@ The data is random but chosen to reach the special paths:
 ## The output
 
 ```
-test                     cases    fail  changed nonfinite  hash
-vertex_weyl_vector_a      2000       0     1922         0  9014fb278c948703
+test                       cases    fail  changed nonfinite  hash
+vertex_weyl_vector_a        2000       0     1922         0  ...
 ...
 ```
 
@@ -48,14 +50,17 @@ vertex_weyl_vector_a      2000       0     1922         0  9014fb278c948703
 - `changed`: cases whose rows changed the arena or wrote a nonzero output. This catches a test
   that exercises nothing.
 - `nonfinite`: cases that left an inf or NaN in the planes. These are mostly propagators on
-  near-on-shell forms; they still compare by bits.
+  near-on-shell forms; they still compare by bits (NaNs as one value).
 - `hash`: a hash of the VM's results. `--save FILE` records the hashes and `--compare FILE` checks
   them. The reference shares pacops with the VM, so if you change pacops' arithmetic, compare the
-  hashes to see whether the values changed.
+  hashes to see whether the values changed. A test missing from the file is reported as `(not in
+  file)`, not as a change. Hashes saved before the tests were seeded by name (UIR 0.9's testbench
+  and older) don't match: save them again from the unchanged VM.
 
 `--seed S` changes the cases, `--cases N` sets how many, and `--only NAME` runs the tests whose
-name contains NAME. Each test has its own random stream, so `--only` reproduces the same cases as
-the full run.
+name contains NAME. Each test has its own random stream, seeded from `--seed` and the test's name,
+so `--only` reproduces the same cases as the full run, and adding a test changes no other test's
+cases. Adding a row kind does change the tests that draw from all kinds (`vertex_run`, the mixes).
 
 ## Kernel rows
 

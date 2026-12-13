@@ -368,6 +368,11 @@ static void arena_alloc(arena *a, size_t ld)
     a->ld = ld;
 }
 
+static void arena_free(arena *a)
+{
+    free(a->forms); free(a->amps); free(a->planes); free(a->out);
+}
+
 static void arena_copy(arena *to, const arena *from)
 {
     memcpy(to->forms, from->forms, n_forms(from->ld) * sizeof(double));
@@ -610,12 +615,27 @@ static void hash_bytes(const void *p, size_t n)
     for (size_t k = 0; k < n; k++) { hash ^= b[k]; hash *= 1099511628211ull; }
 }
 
-/* the first difference of two arrays (by bits), or -1 */
+/* doubles, every NaN hashed as one: a NaN's sign and payload depend on the compiler's operand order */
+static void hash_doubles(const double *x, size_t n)
+{
+    static const double canonical = NAN;
+    for (size_t k = 0; k < n; k++) hash_bytes(isnan(x[k]) ? &canonical : &x[k], sizeof(double));
+}
+
+/* the first difference of two arrays (by bits, any two NaNs equal, as above), or -1 */
 static long diff(const double *x, const double *y, size_t n)
 {
     for (size_t k = 0; k < n; k++)
-        if (memcmp(&x[k], &y[k], sizeof(double)) != 0) return (long)k;
+        if (memcmp(&x[k], &y[k], sizeof(double)) != 0 && !(isnan(x[k]) && isnan(y[k]))) return (long)k;
     return -1;
+}
+
+/* FNV-1a of a test's name: its random stream depends on its name, not on its place in the list */
+static uint64_t name_hash(const char *name)
+{
+    uint64_t h = 14695981039346656037ull;
+    for (; *name; name++) { h ^= (unsigned char)*name; h *= 1099511628211ull; }
+    return h;
 }
 
 typedef struct { long cases, failures, changed, nonfinite; } tally;
@@ -680,10 +700,10 @@ static void run_case(const char *name, tally *t, const row *rows, int nrows, int
         t->changed++;
     for (size_t e = 0; e < n_planes(ld); e++) if (!isfinite(A.planes[e])) { t->nonfinite++; break; }
     hash_bytes(&status, sizeof status);
-    hash_bytes(A.planes, n_planes(ld) * sizeof(double));
-    hash_bytes(A.amps, n_amps(ld) * sizeof(double));
-    hash_bytes(A.forms, n_forms(ld) * sizeof(double));
-    hash_bytes(A.out, n_out(ld) * sizeof(double));
+    hash_doubles(A.planes, n_planes(ld));
+    hash_doubles(A.amps, n_amps(ld));
+    hash_doubles(A.forms, n_forms(ld));
+    hash_doubles(A.out, n_out(ld));
 }
 
 /* ---- the tests ----------------------------------------------------------------------------------- */
@@ -784,17 +804,17 @@ static void bench(int target)
 {
     static const bench_kind kinds[] = {
         {"vertex_weyl_vector_a", 0}, {"vertex_weyl_vector_b", 1}, {"vertex_tensor_vector", 2},
-        {"vertex_vector_wedge", 3}, {"vertex_three_vector", 4}, {"vertex runs of 3", 5},
-        {"propagator_weyl_a", 6}, {"propagator_weyl_b", 7}, {"propagator_vector", 8}, {"closure", 9},
-        {"scale", 10}, {"source", 11}, {"copy", 12}, {"scatter", 13}, {"reduce", 14}, {"kernel", 15},
-        {"mix", 16}, {"vertex_three_vector_full", 17},
+        {"vertex_vector_wedge", 3}, {"vertex_three_vector", 4}, {"vertex_three_vector_full", 17},
+        {"vertex runs of 3", 5}, {"propagator_weyl_a", 6}, {"propagator_weyl_b", 7}, {"propagator_vector", 8},
+        {"closure", 9}, {"scale", 10}, {"source", 11}, {"copy", 12}, {"scatter", 13}, {"reduce", 14},
+        {"kernel", 15}, {"mix", 16},
     };
     static row rows[MAXROWS];
     arena A, S;
     arena_alloc(&A, 1); arena_alloc(&S, 1);
     A.i = S.i = 0;
     double mom[4 * LEGS];
-    printf("%-22s %8s %10s %10s\n", "rows", "count", "ns/row", "Mrows/s");
+    printf("%-24s %8s %10s %10s\n", "rows", "count", "ns/row", "Mrows/s");
     for (size_t b = 0; b < sizeof kinds / sizeof kinds[0]; b++) {
         make_tables();
         G.crossing_leg = NULL;
@@ -821,8 +841,9 @@ static void bench(int target)
         for (long k = 0; k < reps; k++) arena_copy(&A, &S);
         double tc = now() - c0;
         double per = (t - tc) / ((double)reps * n) * 1e9;
-        printf("%-22s %8d %10.2f %10.1f%s\n", kinds[b].name, n, per, 1e3 / per, sink == 12345.678 ? " " : "");
+        printf("%-24s %8d %10.2f %10.1f%s\n", kinds[b].name, n, per, 1e3 / per, sink == 12345.678 ? " " : "");
     }
+    arena_free(&A); arena_free(&S);
 }
 
 /* ---- main ---------------------------------------------------------------------------------------- */
@@ -866,11 +887,12 @@ int main(int argc, char **argv)
     if ((save && !sf) || (against && !cf)) { fprintf(stderr, "cannot open %s\n", save ? save : against); return 2; }
     static row rows[MAXROWS];
     int failed = 0, hash_failed = 0;
-    printf("%-22s %7s %7s %8s %9s  %s\n", "test", "cases", "fail", "changed", "nonfinite", "hash");
+    printf("%-24s %7s %7s %8s %9s  %s\n", "test", "cases", "fail", "changed", "nonfinite", "hash");
     for (size_t k = 0; k < sizeof tests / sizeof tests[0]; k++) {
         const test *T = &tests[k];
         if (only && !strstr(T->name, only)) continue;
-        rng = (seed + 0x9e3779b97f4a7c15ull * (k + 1)) | 1;   /* each test its own stream: --only gives the same cases */
+        /* each test its own stream, from its name: --only gives the same cases, and adding a test changes no other */
+        rng = (seed + 0x9e3779b97f4a7c15ull * name_hash(T->name)) | 1;
         hash = 14695981039346656037ull;
         tally t = {0};
         for (long c = 0; c < cases; c++) {
@@ -884,7 +906,7 @@ int main(int argc, char **argv)
             mark = r == 0 ? "  same" : r == 1 ? "  CHANGED" : "  (not in file)";
             if (r == 1) hash_failed = 1;
         }
-        printf("%-22s %7ld %7ld %8ld %9ld  %016llx%s\n", T->name, t.cases, t.failures, t.changed, t.nonfinite,
+        printf("%-24s %7ld %7ld %8ld %9ld  %016llx%s\n", T->name, t.cases, t.failures, t.changed, t.nonfinite,
                (unsigned long long)hash, mark);
         if (sf) fprintf(sf, "%s %016llx\n", T->name, (unsigned long long)hash);
         if (t.failures) failed = 1;
