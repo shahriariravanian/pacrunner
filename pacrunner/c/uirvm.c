@@ -494,13 +494,30 @@ PAC_FN int uir_run(const uir_program *g, const uir_arena *a, const double *momen
  * status (the outputs are then those so far, as uir_run's). */
 PAC_FN int uir_run_lanes(const uir_program *g, const uir_arena *a, const double *momenta, size_t chunk, double *out)
 {
-    size_t const lanes = a->ld;
+    enum { L = PAC_UIR_PACKED };
+    size_t const lanes = L;         /* = a->ld */
     double o[g->outputs * lanes];   /* the block's outputs, h at o[h lanes + k] */
     int status = 0;
-    for (size_t k = 0; k < lanes; k++) {
-        uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k};
-        uir_forms_layout(g, &lane, momenta + k, 4 * chunk, chunk);
-    }
+    /* the forms of the block: uir_forms_layout's terms in its order, each lane's sum v + c x as its own */
+    for (uint32_t f = 0; f < g->forms; f++)
+        for (int j = 0; j < 4; j++) {
+            double v[L];
+            for (int k = 0; k < L; k++) v[k] = 0.0;
+            for (uint32_t t = g->form_first[f]; t < g->form_first[f + 1]; t++) {
+                uint32_t leg = g->term_leg[t];
+                double c = g->term_coefficient[t];
+                if (g->crossing_leg) {
+                    double s = g->crossing_sign[leg];
+                    const double *m = momenta + 4 * chunk * g->crossing_leg[leg] + chunk * (size_t)j;
+                    for (int k = 0; k < L; k++) v[k] = v[k] + c * (s * m[k]);
+                } else {
+                    const double *m = momenta + 4 * chunk * leg + chunk * (size_t)j;
+                    for (int k = 0; k < L; k++) v[k] = v[k] + c * m[k];
+                }
+            }
+            double *d = a->forms + (4 * (size_t)f + j) * L;
+            for (int k = 0; k < L; k++) d[k] = v[k];
+        }
     for (size_t e = 0; e < g->outputs * lanes; e++) o[e] = 0.0;
 #ifdef UIR_ASM
     status = uir_rows_packed(g, a, o);
@@ -511,12 +528,10 @@ PAC_FN int uir_run_lanes(const uir_program *g, const uir_arena *a, const double 
         if (status == 0) status = s;
     }
 #endif
-    for (size_t k = 0; k < lanes && status == 0; k++) {
-        uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k};
-        uir_group(g, &lane, o + k);
-    }
+    if (status == 0 && g->group_numerator != g->group_denominator)   /* uir_group, each lane */
+        for (size_t e = 0; e < g->outputs * lanes; e++) o[e] = group(o[e], g->group_numerator, g->group_denominator);
     for (uint32_t h = 0; h < g->outputs; h++)
-        for (size_t k = 0; k < lanes; k++) out[h * chunk + k] = o[h * lanes + k];
+        for (int k = 0; k < L; k++) out[h * chunk + k] = o[h * lanes + k];
     return status;
 }
 #endif
