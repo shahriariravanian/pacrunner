@@ -433,10 +433,15 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
     if device in SIMD_DEVICES or device == CPU_JIT:
         return build_umami_simd(dir, lib, l, provider, exported_count, parameters, cc=cc, cflags=cflags,
                                 device=device, precision=precision, fastmath=fastmath)
-    fmad = precision == "mixed" if fmad is None else fmad
     cuda = device in CUDA_DEVICES
+    fmad = (precision == "mixed" and cuda) if fmad is None else fmad
     provider_build = device == "cuda_provider"
-    if precision != "f64" and not cuda:
+    mixed_vm = precision == "mixed" and not cuda   # EXPERIMENTAL: the mixed packed VM (_env.mixed_cpu_vm)
+    if mixed_vm and not interpreter:
+        raise UmamiError("precision = mixed on device cpu is the mixed packed VM: the interpreter only")
+    if fmad and mixed_vm:
+        raise UmamiError("fmad = True: the mixed packed VM has no contraction")
+    if precision != "f64" and not cuda and not mixed_vm:
         raise UmamiError(f"precision = {precision} needs device = cuda or cuda_provider")
     if fmad and precision == "f64":
         raise UmamiError("fmad = True is not the CPU's bits: precision = mixed only")
@@ -479,7 +484,43 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
               *pool, "-Xlinker", "-rpath", "-Xlinker", rpath, "-lm"])
     else:
         sources = [dir / f for f in ("umami_pac.c", "runner.c", "pacops.c")]
-        _run([*cc, *cflags, "-std=c99", _contract(fastmath), "-fPIC", "-fvisibility=hidden", "-shared", "-o", so, *sources, "-lm"])
+        asm = []
+        mode = os.environ.get("PACRUNNER_UIR_ASM", "") if interpreter else ""
+        if mixed_vm:
+            # EXPERIMENTAL (branch asm): the mixed packed VM, blocks of 8 or 16 events (plans/uirvm-asm/SPLIT.md);
+            # (c/uirvm_x64_mixed.S; PACRUNNER_UIR_MIXED_C=1: the rows in C lane by lane, its reference), the
+            # kernels in f64
+            from .codegen.compile_vm_packed import MIXED_LANES, add_packed_mixed
+            objects, inline = add_packed_mixed(dir, l, mode)
+            sources += objects
+            if os.environ.get("PACRUNNER_UIR_MIXED_C", "") != "1":
+                shutil.copyfile(C_DIR / "uirvm_x64_mixed.S", dir / "uirvm_x64_mixed.S")
+                sources.append(dir / "uirvm_x64_mixed.S")
+                inline = [*inline, "-DUIR_ASM"]
+            asm = [*inline, "-DPAC_MIXED", "-DPAC_MIXED_CPU", f"-DPAC_UIR_PACKED={MIXED_LANES[mode]}", "-DPAC_SIMD",
+                   f"-DPAC_SIMD_ISA_{mode.upper()}=1", f'-DPAC_SIMD_DEVICE="cpu-vm-{mode}-mixed"',
+                   f'-DPAC_SIMD_NEEDS="{"AVX-512 F and DQ" if mode == "avx512" else "AVX2 and FMA"}"', "-pthread",
+                   # runner.c's run() (the goldens' scalar entry, unused here) puts its double arena's planes into
+                   # the float pointer: an error from gcc 14 on
+                   "-Wno-incompatible-pointer-types"]
+        elif mode in ("1", "avx2", "avx512"):
+            # EXPERIMENTAL (branch asm): the interpreter's uir_rows in x86-64 assembly (c/uirvm_x64.s); avx2,
+            # avx512: blocks of 4 or 8 events through umami_pac.c's PAC_SIMD path (plans/uirvm-asm/PACKED.md)
+            shutil.copyfile(C_DIR / "uirvm_x64.s", dir / "uirvm_x64.s")
+            sources.append(dir / "uirvm_x64.s")
+            asm = ["-DUIR_ASM"]
+            if mode != "1":
+                from .codegen.compile_vm_packed import LANES, add_packed
+                shutil.copyfile(C_DIR / "uirvm_x64_packed.S", dir / "uirvm_x64_packed.S")
+                sources.append(dir / "uirvm_x64_packed.S")
+                objects, inline = add_packed(dir, l, mode)   # kernel.h, the kernels' objects, runner.c's packed part
+                sources += objects
+                asm += inline                                # the kernels inlined (uir_stubs.inc)
+                needs = "AVX-512 F and DQ" if mode == "avx512" else "AVX2 and FMA"
+                asm += [f"-DPAC_UIR_PACKED={LANES[mode]}", "-DPAC_SIMD", f"-DPAC_SIMD_ISA_{mode.upper()}=1",
+                        f'-DPAC_SIMD_DEVICE="cpu-vm-{mode}"', f'-DPAC_SIMD_NEEDS="{needs}"', "-pthread"]
+        _run([*cc, *cflags, "-std=c99", _contract(fastmath), "-fPIC", "-fvisibility=hidden", *asm, "-shared", "-o", so,
+              *sources, "-lm"])
     return str(so)
 
 
@@ -737,12 +778,12 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
         device, precision = _env.compile_target(device, precision)   # metal: always mixed f32/df64
     except _env.PacRunnerError as e:
         raise UmamiError(str(e)) from e
-    if precision == "mixed" and device not in GPU_DEVICES:
+    if precision == "mixed" and device not in GPU_DEVICES and not (device == "cpu" and interpreter and _env.mixed_cpu_vm()):
         raise UmamiError(f"precision = {precision} needs a GPU device ({', '.join(GPU_DEVICES)})")
     if single and (device not in SINGLE_DEVICES or interpreter):
         raise UmamiError(f"a single library is built for devices {', '.join(SINGLE_DEVICES)} (straight-line code), "
                          f"not {device}{' with the interpreter' if interpreter else ''}")
-    fmad = (precision == "mixed" and device not in METAL_DEVICES) if fmad is None else fmad
+    fmad = (precision == "mixed" and device not in METAL_DEVICES and device != "cpu") if fmad is None else fmad
     if fmad and precision != "mixed":
         raise UmamiError("fmad = True is not the CPU's bits: precision = mixed only")
     kernels.require_symjit()   # symjit >= 2.29 (the kernels' MIR), before any work

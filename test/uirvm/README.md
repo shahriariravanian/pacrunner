@@ -8,6 +8,20 @@ make                      # builds uirvm_test against ../../pacrunner/c
 ./uirvm_test              # 26 tests × 2000 random cases
 ./uirvm_test --bench      # ns per row, by row kind
 make clean && make UIRVM_DIR=/path/to/optimised/c    # another uirvm.c (and its pacops.c)
+make clean && make ASM=1   # uir_rows in x86-64 assembly (UIR_ASM, uirvm_x64.s; experimental, branch asm)
+```
+
+The packed VM (experimental, branch `asm`; `pacrunner/c/uirvm_x64_packed.S`) runs a block of 4 (AVX2) or
+8 (AVX-512) points at once. `--lanes` runs every case on such a block (`ld` = the lanes) through
+`uir_run_lanes`, each lane checked against the reference on that lane. The hashes differ from those of the
+plain runs (other arenas), so the reference hashes come from the same lanes' path in C:
+
+```bash
+make clean && make PACKED=4 && ./uirvm_test --lanes --save c-lanes4.txt     # the C rows, lane by lane
+make clean && make ASM=avx2 && ./uirvm_test --lanes --compare c-lanes4.txt  # the packed VM, 4 lanes
+make clean && make PACKED=8 && ./uirvm_test --lanes --save c-lanes8.txt
+make clean && make ASM=avx512 && ./uirvm_test --lanes --compare c-lanes8.txt
+./uirvm_test --bench --lanes   # ns per row and point
 ```
 
 ## What a case is

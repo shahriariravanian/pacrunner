@@ -8,8 +8,8 @@
 
 #define UIR_MAX_COMPONENTS 6
 
-#if defined(PAC_MIXED) && !defined(__CUDACC__)
-#error "PAC_MIXED is the GPU's (nvcc): the CPU runner's arena is double"
+#if defined(PAC_MIXED) && !defined(__CUDACC__) && !defined(PAC_MIXED_CPU)
+#error "PAC_MIXED is the GPU's (nvcc): the CPU runner's arena is double (PAC_MIXED_CPU: the mixed CPU VM, SPLIT.md)"
 #endif
 
 /* the vertex runs' sum (acc): pac_real (float under PAC_MIXED, unless PAC_ACC64: double); in the
@@ -246,11 +246,20 @@ PAC_FN static UIR_INLINE void uir_output(const uir_program *g, const uir_arena *
     store1d(a, j, combine(load1d(a, j), value, UIR_SET(w) ? MODE_SET : MODE_ADD));
 }
 
+#ifdef PAC_MIXED_CPU
+/* EXPERIMENTAL (branch asm, plans/uirvm-asm/SPLIT.md): the mixed CPU VM runs the f64 kernels (kernel_c), not
+ * runner.c's PAC_MIXED ones: uir_stub64, appended to runner.c by codegen/compile_vm_packed.py */
+int uir_stub64(uint32_t stub, const uir_program *g, const uir_arena *a, const uint32_t *w, const uint32_t *scaleset);
+#define UIR_STUB uir_stub64
+#else
+#define UIR_STUB uir_stub
+#endif
+
 /* a kernel row: its binding instance's stub and scale set, run by the program's uir_stub */
 PAC_FN static UIR_INLINE int run_kernel(const uir_program *g, const uir_arena *a, const uint32_t *w)
 {
     uint32_t t = UIR_T(w), s = g->instance[2 * (size_t)t], set = g->instance[2 * (size_t)t + 1];
-    return uir_stub(s, g, a, w, g->scaleset_scale + g->scaleset_first[set]);
+    return UIR_STUB(s, g, a, w, g->scaleset_scale + g->scaleset_first[set]);
 }
 
 /* a source row of family `family` (pacops' number: the physical type's − 1), n components: factor ×
@@ -332,10 +341,84 @@ PAC_FN static UIR_INLINE void run_reduce(const uir_program *g, const uir_arena *
 PAC_FN static int uir_straight_rows(const uir_program *g, const uir_arena *a, double *out);
 #endif
 
+#ifdef UIR_ASM
+/* EXPERIMENTAL (branch asm): uir_rows in x86-64 assembly (uirvm_x64.s, assembled and linked beside
+ * runner.c; AVX2 + FMA): the row loop, its dispatch on the opcode through a branch table, the program's
+ * and the arena's pointers in registers, and every row but SOURCE and the kernels, which call the helpers
+ * below (hidden: global for the assembly, not exported from a library). */
+#if defined(PAC_MIXED_CPU) && defined(PAC_UIR_PACKED)
+#define UIR_ASM_MIXED 1                 /* the mixed packed VM (uirvm_x64_mixed.S, plans/uirvm-asm/SPLIT.md) */
+#endif
+#if !defined(__x86_64__) || defined(__CUDACC__) || (defined(PAC_MIXED) && !defined(UIR_ASM_MIXED)) || !defined(__ELF__)
+#error "UIR_ASM is the x86-64 ELF (Linux) double build's, or the mixed packed VM's (PAC_MIXED_CPU, PAC_UIR_PACKED)"
+#endif
+#include <stddef.h>
+/* the layout the assembly reads (uirvm_x64.s's .equ) */
+_Static_assert(offsetof(uir_program, rows) == 24 && offsetof(uir_program, edges) == 40 &&
+               offsetof(uir_program, factors) == 56 && offsetof(uir_program, list_first) == 104 &&
+               offsetof(uir_program, list_factor) == 112 && offsetof(uir_program, weights) == 176 &&
+               offsetof(uir_program, rscales) == 200 && offsetof(uir_program, rfactors) == 208,
+               "uir_program: uirvm_x64.s");
+_Static_assert(offsetof(uir_program, scales) == 48 && offsetof(uir_program, scaleset_first) == 152 &&
+               offsetof(uir_program, scaleset_scale) == 160 && offsetof(uir_program, instance) == 168,
+               "uir_program: uirvm_x64_packed.S's offsets");
+_Static_assert(offsetof(uir_arena, forms) == 0 && offsetof(uir_arena, amplitudes) == 8 &&
+               offsetof(uir_arena, planes) == 16 && offsetof(uir_arena, ld) == 24 && offsetof(uir_arena, i) == 32,
+               "uir_arena: uirvm_x64.s");
+
+#define UIR_ASM_FN __attribute__((visibility("hidden"), noinline, used))
+UIR_ASM_FN void uir_asm_source(const uir_program *g, const uir_arena *a, const uint32_t *w) { run_source(g, a, w); }
+UIR_ASM_FN int uir_asm_kernel(const uir_program *g, const uir_arena *a, const uint32_t *w) { return run_kernel(g, a, w); }
+
+__attribute__((visibility("hidden"))) int uir_rows_asm(const uir_program *g, const uir_arena *a, double *out);
+
+#ifdef PAC_UIR_PACKED
+/* the packed VM (uirvm_x64_packed.S, plans/uirvm-asm/PACKED.md): a->ld = PAC_UIR_PACKED points, i = 0. SOURCE
+ * runs here on each lane in turn; a kernel row through the program's uir_stub_lanes */
+#define UIR_LANES_FOR(stmt) \
+    for (size_t k = 0; k < a->ld; k++) { uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k}; stmt; }
+UIR_ASM_FN void uir_asm_lanes_source(const uir_program *g, const uir_arena *a, const uint32_t *w)
+{
+    UIR_LANES_FOR(run_source(g, &lane, w))
+}
+#if defined(UIR_ASM_MIXED) && defined(PAC_ACC64)
+#error "the mixed packed VM (uirvm_x64_mixed.S) sums the vertices in floats: no PAC_ACC64"
+#endif
+/* a packed stub's output pair into component `component` of its current on the block's lanes (o: re, im
+ * columns): uir_output's operations, the row decoded once */
+PAC_FN static UIR_INLINE void uir_output_lanes(const uir_program *g, const uir_arena *a, const uint32_t *w,
+                                               uint32_t component, const double *ore, const double *oim)
+{
+    uint32_t j = edge_start(g, UIR_D(w)) + component;
+    pac_real *dre = plane_re(a, j), *dim = plane_im(a, j);
+    double fr = g->factors[2 * (size_t)UIR_X(w)], fi = g->factors[2 * (size_t)UIR_X(w) + 1];
+    int direct = UIR_OP(w) == UIR_KERNEL_DIRECT, set = UIR_SET(w) != 0;
+    for (int k = 0; k < PAC_UIR_PACKED; k++) {
+        double vr = direct ? ore[k] : ore[k] * fr - oim[k] * fi;
+        double vi = direct ? oim[k] : ore[k] * fi + oim[k] * fr;
+        dre[k] = (pac_real)(set ? vr : (double)dre[k] + vr);
+        dim[k] = (pac_real)(set ? vi : (double)dim[k] + vi);
+    }
+}
+
+/* the program's packed stubs (runner.c, codegen/compile_vm_packed.py; the testbench's: lane by lane) */
+int uir_stub_lanes(uint32_t stub, const uir_program *g, const uir_arena *a, const uint32_t *w, const uint32_t *scaleset);
+UIR_ASM_FN int uir_asm_lanes_kernel(const uir_program *g, const uir_arena *a, const uint32_t *w)
+{
+    uint32_t t = UIR_T(w), s = g->instance[2 * (size_t)t], set = g->instance[2 * (size_t)t + 1];
+    return uir_stub_lanes(s, g, a, w, g->scaleset_scale + g->scaleset_first[set]);
+}
+__attribute__((visibility("hidden"))) int uir_rows_packed(const uir_program *g, const uir_arena *a, double *out);
+#endif
+#endif
+
 PAC_FN int uir_rows(const uir_program *g, const uir_arena *a, double *out)
 {
 #ifdef UIR_STRAIGHT
     return uir_straight_rows(g, a, out);
+#endif
+#if defined(UIR_ASM) && !defined(UIR_ASM_MIXED)
+    return uir_rows_asm(g, a, out);
 #endif
     acc_cplx acc[UIR_MAX_COMPONENTS];   /* the fused run's sum (registers: every index is a constant where used) */
     for (uint32_t k = 0;;) {
@@ -416,3 +499,54 @@ PAC_FN int uir_run(const uir_program *g, const uir_arena *a, const double *momen
 {
     return uir_run_layout(g, a, momenta, 4 * a->ld, a->ld, out);
 }
+
+#if defined(PAC_UIR_PACKED) && !defined(__CUDACC__)
+/* EXPERIMENTAL (branch asm, plans/uirvm-asm/PACKED.md): a block of a->ld points (lanes) of a SIMD chunk, as
+ * umami_pac.c's PAC_SIMD path calls a kernel. The arena holds the block (ld = the lanes, i = 0; zero before
+ * the call); component j of leg l of lane k at momenta[(4 l + j) chunk + k], output h of lane k to
+ * out[h chunk + k]. With UIR_ASM the rows run packed (uir_rows_packed, the lanes at once); without, the C
+ * uir_rows on each lane in turn (the testbench's reference build). Returns 0, or the first failing kernel's
+ * status (the outputs are then those so far, as uir_run's). */
+PAC_FN int uir_run_lanes(const uir_program *g, const uir_arena *a, const double *momenta, size_t chunk, double *out)
+{
+    enum { L = PAC_UIR_PACKED };
+    size_t const lanes = L;         /* = a->ld */
+    double o[g->outputs * lanes];   /* the block's outputs, h at o[h lanes + k] */
+    int status = 0;
+    /* the forms of the block: uir_forms_layout's terms in its order, each lane's sum v + c x as its own */
+    for (uint32_t f = 0; f < g->forms; f++)
+        for (int j = 0; j < 4; j++) {
+            double v[L];
+            for (int k = 0; k < L; k++) v[k] = 0.0;
+            for (uint32_t t = g->form_first[f]; t < g->form_first[f + 1]; t++) {
+                uint32_t leg = g->term_leg[t];
+                double c = g->term_coefficient[t];
+                if (g->crossing_leg) {
+                    double s = g->crossing_sign[leg];
+                    const double *m = momenta + 4 * chunk * g->crossing_leg[leg] + chunk * (size_t)j;
+                    for (int k = 0; k < L; k++) v[k] = v[k] + c * (s * m[k]);
+                } else {
+                    const double *m = momenta + 4 * chunk * leg + chunk * (size_t)j;
+                    for (int k = 0; k < L; k++) v[k] = v[k] + c * m[k];
+                }
+            }
+            double *d = a->forms + (4 * (size_t)f + j) * L;
+            for (int k = 0; k < L; k++) d[k] = v[k];
+        }
+    for (size_t e = 0; e < g->outputs * lanes; e++) o[e] = 0.0;
+#ifdef UIR_ASM
+    status = uir_rows_packed(g, a, o);
+#else
+    for (size_t k = 0; k < lanes; k++) {   /* every lane up to its failing kernel, as the packed rows */
+        uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k};
+        int s = uir_rows(g, &lane, o + k);
+        if (status == 0) status = s;
+    }
+#endif
+    if (status == 0 && g->group_numerator != g->group_denominator)   /* uir_group, each lane */
+        for (size_t e = 0; e < g->outputs * lanes; e++) o[e] = group(o[e], g->group_numerator, g->group_denominator);
+    for (uint32_t h = 0; h < g->outputs; h++)
+        for (int k = 0; k < L; k++) out[h * chunk + k] = o[h * lanes + k];
+    return status;
+}
+#endif

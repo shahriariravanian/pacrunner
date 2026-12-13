@@ -5,12 +5,21 @@
  * encoding) on a copy, with pacops' functions on the gathered operands. The whole arena is compared
  * (every point of a strided arena), so a row that writes what it should not fails too.
  *
- *   uirvm_test [--cases N] [--seed S] [--only NAME] [--save FILE | --compare FILE] [-v]
- *   uirvm_test --bench [ROWS]
+ *   uirvm_test [--cases N] [--seed S] [--only NAME] [--save FILE | --compare FILE] [--lanes] [-v]
+ *   uirvm_test --bench [ROWS] [--lanes]
  *
  * --save writes each test's hash of the VM's results; --compare checks them against such a file:
  * that catches a change of the values when pacops itself changes (the reference uses pacops too).
- * --bench times uir_rows on programs of ROWS rows of one kind (ld = 1), ns per row. */
+ * --bench times uir_rows on programs of ROWS rows of one kind (ld = 1), ns per row.
+ *
+ * --lanes (a build with PAC_UIR_PACKED = 4 or 8: make PACKED=4 the C, make ASM=avx2|avx512 the packed VM):
+ * every case runs a block of PAC_UIR_PACKED points (ld = the lanes, i = 0) through uir_run_lanes, each lane
+ * checked against the reference on that lane; --bench --lanes times the block's rows, ns per row and point.
+ *
+ * MIXED=1 (PAC_MIXED, the GPU's mixed precision on the CPU: plans/uirvm-asm/SPLIT.md): the planes are floats
+ * (pac_real), the current rows take the rounded tables (rscales, rfactors), the vertex sums are floats unless
+ * PAC_ACC64; the forms, the sources, the kernels' inputs and outputs, the amplitudes (pac_amp) and the outputs
+ * stay double. The reference follows the same rules with pacops' functions. */
 
 #define _POSIX_C_SOURCE 199309L
 #include <math.h>
@@ -47,6 +56,12 @@ enum {
 static uint32_t edges[NEDGES];
 static int edge_n[NEDGES], edge_st[NEDGES], edge_fm[NEDGES], nplanes;
 static double scales[2 * NSCALES], factors[2 * (NFACTORS + 1)], weights[NWEIGHTS];
+#ifdef PAC_MIXED
+static pac_real rscales_tab[2 * NSCALES], rfactors_tab[2 * (NFACTORS + 1)];   /* the rounded copies (PAC_MIXED) */
+#else
+#define rscales_tab scales
+#define rfactors_tab factors
+#endif
 static uint32_t form_first[FORMS + 1], term_leg[MAXTERMS];
 static double term_coef[MAXTERMS];
 static uint32_t crossing_leg[LEGS];
@@ -122,6 +137,10 @@ static void make_tables(void)
     }
     set_first[NSETS] = NSETS * SETSIZE;
     for (int k = 0; k < NINST; k++) { instance[2 * k] = (uint32_t)irand(NSTUBS); instance[2 * k + 1] = (uint32_t)irand(NSETS); }
+#ifdef PAC_MIXED
+    for (int k = 0; k < 2 * NSCALES; k++) rscales_tab[k] = (pac_real)scales[k];
+    for (int k = 0; k < 2 * (NFACTORS + 1); k++) rfactors_tab[k] = (pac_real)factors[k];
+#endif
     /* the stubs: inputs from 4-component L, R, D currents (kernel rows use those) */
     for (int s = 0; s < TB_MAX_STUBS; s++) {
         tb_stub *b = &tb_stubs[s];
@@ -158,7 +177,7 @@ static void init_program(void)
     G.embedding_first = emb_first; G.embedding_component = emb_comp; G.embedding_wave = emb_wave;
     G.embedding_factor = emb_factor;
     G.scaleset_first = set_first; G.scaleset_scale = set_scale; G.instance = instance;
-    G.weights = weights; G.rscales = scales; G.rfactors = factors;
+    G.weights = weights; G.rscales = rscales_tab; G.rfactors = rfactors_tab;
 }
 
 /* ---- rows: their fields, and their encoding (uirvm.h) -------------------------------------------- */
@@ -350,7 +369,9 @@ static int gen_mix(row *rows, int target)
 /* ---- the arena ----------------------------------------------------------------------------------- */
 
 typedef struct {
-    double *forms, *amps, *planes, *out;
+    double *forms, *out;
+    pac_amp *amps;
+    pac_real *planes;
     size_t ld, i;
 } arena;
 
@@ -362,8 +383,8 @@ static size_t n_out(size_t ld) { return OUTS * ld; }
 static void arena_alloc(arena *a, size_t ld)
 {
     a->forms = malloc(n_forms(ld) * sizeof(double));
-    a->amps = malloc(n_amps(ld) * sizeof(double));
-    a->planes = malloc(n_planes(ld) * sizeof(double));
+    a->amps = malloc(n_amps(ld) * sizeof(pac_amp));
+    a->planes = malloc(n_planes(ld) * sizeof(pac_real));
     a->out = malloc(n_out(ld) * sizeof(double));
     a->ld = ld;
 }
@@ -376,24 +397,28 @@ static void arena_free(arena *a)
 static void arena_copy(arena *to, const arena *from)
 {
     memcpy(to->forms, from->forms, n_forms(from->ld) * sizeof(double));
-    memcpy(to->amps, from->amps, n_amps(from->ld) * sizeof(double));
-    memcpy(to->planes, from->planes, n_planes(from->ld) * sizeof(double));
+    memcpy(to->amps, from->amps, n_amps(from->ld) * sizeof(pac_amp));
+    memcpy(to->planes, from->planes, n_planes(from->ld) * sizeof(pac_real));
     memcpy(to->out, from->out, n_out(from->ld) * sizeof(double));
     to->ld = from->ld; to->i = from->i;
 }
 
-static void fill(double *p, size_t n)
+static double fill1(void)
 {
-    for (size_t k = 0; k < n; k++) {
-        int c = irand(64);
-        p[k] = c == 0 ? 0.0 : c == 1 ? -0.0 : c == 2 ? 1.0 : srand1();
-    }
+    int c = irand(64);
+    return c == 0 ? 0.0 : c == 1 ? -0.0 : c == 2 ? 1.0 : srand1();
 }
+
+/* fills of each element type (doubles; pac_real and pac_amp, rounded under PAC_MIXED) */
+#define FILL(name, T) static void name(T *p, size_t n) { for (size_t k = 0; k < n; k++) p[k] = (T)fill1(); }
+FILL(fill, double)
+FILL(fill_r, pac_real)
+FILL(fill_a, pac_amp)
 
 static void arena_random(arena *a)
 {
-    fill(a->forms, n_forms(a->ld)); fill(a->amps, n_amps(a->ld));
-    fill(a->planes, n_planes(a->ld)); fill(a->out, n_out(a->ld));
+    fill(a->forms, n_forms(a->ld)); fill_a(a->amps, n_amps(a->ld));
+    fill_r(a->planes, n_planes(a->ld)); fill(a->out, n_out(a->ld));
 }
 
 /* a leg's momentum: massless or massive, outgoing (E > 0) or crossed (E < 0), sometimes along z */
@@ -431,12 +456,12 @@ static void random_momenta(double *m, size_t ld, size_t leg_step, size_t compone
 #define AIM(a, k) ((a)->amps[(2 * (size_t)(k) + 1) * (a)->ld + (a)->i])
 #define OUT(a, h) ((a)->out[(size_t)(h) * (a)->ld + (a)->i])
 
-static void ref_load(const arena *a, int start, int n, double *v)
+static void ref_load(const arena *a, int start, int n, pac_real *v)
 {
     for (int j = 0; j < n; j++) { v[2 * j] = RE(a, start + j); v[2 * j + 1] = IM(a, start + j); }
 }
 
-static void ref_store(arena *a, int start, int n, const double *v)
+static void ref_store(arena *a, int start, int n, const pac_real *v)
 {
     for (int j = 0; j < n; j++) { RE(a, start + j) = v[2 * j]; IM(a, start + j) = v[2 * j + 1]; }
 }
@@ -445,6 +470,30 @@ static void ref_form(const arena *a, int f, double *q)
 {
     for (int j = 0; j < 4; j++) q[j] = a->forms[(4 * (size_t)f + j) * a->ld + a->i];
 }
+
+/* a form rounded to pac_real (the three-vector vertices') */
+static void ref_form_r(const arena *a, int f, pac_real *q)
+{
+    for (int j = 0; j < 4; j++) q[j] = (pac_real)a->forms[(4 * (size_t)f + j) * a->ld + a->i];
+}
+
+/* a double pair into a component, rounded to pac_real (sources, kernel outputs) */
+static void ref_put_d(arena *a, int k, cplx z) { RE(a, k) = (pac_real)z.re; IM(a, k) = (pac_real)z.im; }
+
+/* the vertex runs' sum: pac_real under PAC_MIXED (unless PAC_ACC64), as uirvm.c's */
+#if defined(PAC_MIXED) && !defined(PAC_ACC64)
+typedef rcplx ref_acc;
+#define RACC_OF(z) (z)
+#define RACC_ADD(a, b) radd(a, b)
+#define RACC_STORE(z) (z)
+#define RACC_ZERO RZERO
+#else
+typedef cplx ref_acc;
+#define RACC_OF(z) dof(z)
+#define RACC_ADD(a, b) add(a, b)
+#define RACC_STORE(z) rof(z)
+#define RACC_ZERO ZERO
+#endif
 
 static void ref_forms(arena *a, const double *momenta, size_t leg_step, size_t component_step)
 {
@@ -466,9 +515,9 @@ static double ref_input(const arena *a, const row *w, uint32_t code, const uint3
     uint32_t kind = code & 7, im = (code >> 3) & 1, n = code >> 4;
     double q[4];
     switch (kind) {
-    case UIR_IN_L: return im ? IM(a, edge_st[w->l] + (int)n) : RE(a, edge_st[w->l] + (int)n);
-    case UIR_IN_R: return im ? IM(a, edge_st[w->r] + (int)n) : RE(a, edge_st[w->r] + (int)n);
-    case UIR_OUT: return im ? IM(a, edge_st[w->d] + (int)n) : RE(a, edge_st[w->d] + (int)n);
+    case UIR_IN_L: return (double)(im ? IM(a, edge_st[w->l] + (int)n) : RE(a, edge_st[w->l] + (int)n));
+    case UIR_IN_R: return (double)(im ? IM(a, edge_st[w->r] + (int)n) : RE(a, edge_st[w->r] + (int)n));
+    case UIR_OUT: return (double)(im ? IM(a, edge_st[w->d] + (int)n) : RE(a, edge_st[w->d] + (int)n));
     case UIR_MOMENTUM_U: ref_form(a, edge_fm[w->l], q); return q[n];
     case UIR_MOMENTUM_V: ref_form(a, edge_fm[w->r], q); return q[n];
     case UIR_IN_SCALE: return scales[2 * scaleset[n]];
@@ -477,9 +526,10 @@ static double ref_input(const arena *a, const row *w, uint32_t code, const uint3
 }
 
 /* one row; returns a kernel's status */
-static int ref_row(arena *a, const row *w, cplx *acc)
+static int ref_row(arena *a, const row *w, ref_acc *acc)
 {
-    double l[12], r[12], v[12], c[12], q[4], u[4];
+    pac_real l[12], r[12], v[12], c[12], qr[4], ur[4];
+    double q[4], dv[12];
     int d = edge_st[w->d];
     switch (w->op) {
     case UIR_V_WEYL_VECTOR_A: case UIR_V_WEYL_VECTOR_B: case UIR_V_TENSOR_VECTOR: case UIR_V_VECTOR_WEDGE:
@@ -493,18 +543,18 @@ static int ref_row(arena *a, const row *w, cplx *acc)
         case UIR_V_TENSOR_VECTOR: vertex_tensor_vector(v, l, r); break;
         case UIR_V_VECTOR_WEDGE: vertex_vector_wedge(v, l, r); break;
         case UIR_V_THREE_VECTOR_FULL:
-            ref_form(a, edge_fm[w->l], u); ref_form(a, edge_fm[w->r], q); vertex_three_vector_full(v, l, r, u, q); break;
-        default: ref_form(a, edge_fm[w->l], u); ref_form(a, edge_fm[w->r], q); vertex_three_vector(v, l, r, u, q);
+            ref_form_r(a, edge_fm[w->l], ur); ref_form_r(a, edge_fm[w->r], qr); vertex_three_vector_full(v, l, r, ur, qr); break;
+        default: ref_form_r(a, edge_fm[w->l], ur); ref_form_r(a, edge_fm[w->r], qr); vertex_three_vector(v, l, r, ur, qr);
         }
-        cplx s = mul(get(scales, (int)w->t), get(factors, (int)w->x));
+        rcplx s = rmul(rget(rscales_tab, (int)w->t), rget(rfactors_tab, (int)w->x));
         for (int j = 0; j < sh[2]; j++) {
-            cplx t = mul(get(v, j), s);
-            if (!w->first) acc[j] = add(acc[j], t);
+            ref_acc t = RACC_OF(rmul(rget(v, j), s));
+            if (!w->first) acc[j] = RACC_ADD(acc[j], t);
             else if (w->set) acc[j] = t;
-            else acc[j] = add(cx(RE(a, d + j), IM(a, d + j)), t);
+            else acc[j] = RACC_ADD(RACC_OF(rx(RE(a, d + j), IM(a, d + j))), t);
         }
         if (w->last)
-            for (int j = 0; j < sh[2]; j++) { RE(a, d + j) = acc[j].re; IM(a, d + j) = acc[j].im; }
+            for (int j = 0; j < sh[2]; j++) { rcplx z = RACC_STORE(acc[j]); RE(a, d + j) = z.re; IM(a, d + j) = z.im; }
         return 0;
     }
     case UIR_P_WEYL_A: case UIR_P_WEYL_B: case UIR_P_VECTOR: {
@@ -512,24 +562,25 @@ static int ref_row(arena *a, const row *w, cplx *acc)
         int type = w->op == UIR_P_WEYL_A ? PROPAGATOR_WEYL_A : w->op == UIR_P_WEYL_B ? PROPAGATOR_WEYL_B : PROPAGATOR_VECTOR;
         ref_load(a, d, n, c);
         ref_form(a, edge_fm[w->d], q);
-        propagator(v, type, c, q, factors + 2 * w->x);
+        propagator(v, type, c, q, rfactors_tab + 2 * w->x);
         ref_store(a, d, n, v);
         return 0;
     }
     case UIR_CLOSURE: {
         int first = (int)list_first[w->t], n = (int)list_first[w->t + 1] - first;
         if (n == 0) return 0;
-        double cf[12], amp[2] = {ARE(a, w->d), AIM(a, w->d)};
-        for (int j = 0; j < n; j++) { cf[2 * j] = factors[2 * list_factor[first + j]]; cf[2 * j + 1] = factors[2 * list_factor[first + j] + 1]; }
+        pac_real cf[12];
+        pac_amp amp[2] = {ARE(a, w->d), AIM(a, w->d)};
+        for (int j = 0; j < n; j++) { cf[2 * j] = rfactors_tab[2 * list_factor[first + j]]; cf[2 * j + 1] = rfactors_tab[2 * list_factor[first + j] + 1]; }
         ref_load(a, edge_st[w->l], n, l);
         ref_load(a, edge_st[w->r], n, r);
-        closure(amp, l, r, cf, n, factors + 2 * w->x);
+        closure(amp, l, r, cf, n, rfactors_tab + 2 * w->x);
         ARE(a, w->d) = amp[0]; AIM(a, w->d) = amp[1];
         return 0;
     }
     case UIR_SCALE:
         ref_load(a, d, (int)w->n, c);
-        scale(c, (int)w->n, factors + 2 * w->x);
+        scale(c, (int)w->n, rfactors_tab + 2 * w->x);
         ref_store(a, d, (int)w->n, c);
         return 0;
     case UIR_CLEAR:
@@ -543,14 +594,12 @@ static int ref_row(arena *a, const row *w, cplx *acc)
         double mass = scales[2 * w->t];
         ref_form(a, edge_fm[w->d], q);
         if (w->e == 0x3ff) {
-            source(v, fam[f], orient, q, h, ch, mass, factors + 2 * w->x);
-            ref_store(a, d, fam_n[f], v);
+            source(dv, fam[f], orient, q, h, ch, mass, factors + 2 * w->x);
+            for (int j = 0; j < fam_n[f]; j++) ref_put_d(a, d + j, get(dv, j));
         } else {
-            wavefunction(v, fam[f], orient, q, h, ch, mass);
-            for (uint32_t k = emb_first[w->e]; k < emb_first[w->e + 1]; k++) {
-                cplx z = emb_wave[k] < 0 ? ZERO : mul(get(factors, (int)emb_factor[k]), get(v, emb_wave[k]));
-                RE(a, d + emb_comp[k]) = z.re; IM(a, d + emb_comp[k]) = z.im;
-            }
+            wavefunction(dv, fam[f], orient, q, h, ch, mass);
+            for (uint32_t k = emb_first[w->e]; k < emb_first[w->e + 1]; k++)
+                ref_put_d(a, d + emb_comp[k], emb_wave[k] < 0 ? ZERO : mul(get(factors, (int)emb_factor[k]), get(dv, emb_wave[k])));
         }
         return 0;
     }
@@ -560,13 +609,13 @@ static int ref_row(arena *a, const row *w, cplx *acc)
     case UIR_COPY: case UIR_SCATTER: {
         int n = edge_n[w->d];
         ref_load(a, edge_st[w->l], n, l);
-        if (w->op == UIR_SCATTER) { ref_load(a, d, n, c); scatter(c, l, n, w->set ? MODE_SET : MODE_ADD, factors + 2 * w->x); }
-        else copy_row(c, l, n, factors + 2 * w->x);
+        if (w->op == UIR_SCATTER) { ref_load(a, d, n, c); scatter(c, l, n, w->set ? MODE_SET : MODE_ADD, rfactors_tab + 2 * w->x); }
+        else copy_row(c, l, n, rfactors_tab + 2 * w->x);
         ref_store(a, d, n, c);
         return 0;
     }
     case UIR_REDUCE: {
-        double amp[2] = {ARE(a, w->t), AIM(a, w->t)};
+        pac_amp amp[2] = {ARE(a, w->t), AIM(a, w->t)};
         OUT(a, w->d) = reduce_term(OUT(a, w->d), amp, w->x == 0x3f ? NULL : factors + 2 * w->x, weights[w->n]);
         return 0;
     }
@@ -582,8 +631,7 @@ static int ref_row(arena *a, const row *w, cplx *acc)
             int j = d + (int)b->components[n];
             cplx pair = cx(mem[b->inputs + 2 * n], mem[b->inputs + 2 * n + 1]);
             cplx value = w->op == UIR_KERNEL_DIRECT ? pair : mul(pair, get(factors, (int)w->x));
-            cplx z = combine(cx(RE(a, j), IM(a, j)), value, w->set ? MODE_SET : MODE_ADD);
-            RE(a, j) = z.re; IM(a, j) = z.im;
+            ref_put_d(a, j, combine(cx((double)RE(a, j), (double)IM(a, j)), value, w->set ? MODE_SET : MODE_ADD));
         }
         return 0;
     }
@@ -593,7 +641,7 @@ static int ref_row(arena *a, const row *w, cplx *acc)
 
 static int ref_run(arena *a, const row *rows, int nrows, const double *momenta, size_t leg_step, size_t component_step)
 {
-    cplx acc[6] = {ZERO, ZERO, ZERO, ZERO, ZERO, ZERO};
+    ref_acc acc[6] = {RACC_ZERO, RACC_ZERO, RACC_ZERO, RACC_ZERO, RACC_ZERO, RACC_ZERO};
     ref_forms(a, momenta, leg_step, component_step);
     for (int h = 0; h < OUTS; h++) OUT(a, h) = 0.0;
     for (int k = 0; k < nrows; k++) {
@@ -606,8 +654,29 @@ static int ref_run(arena *a, const row *rows, int nrows, const double *momenta, 
 
 /* ---- the cases ----------------------------------------------------------------------------------- */
 
-static int verbose;
+static int verbose, lanes;   /* lanes: --lanes, PAC_UIR_PACKED */
 static uint64_t hash;
+
+#ifdef PAC_UIR_PACKED
+PAC_FN int uir_run_lanes(const uir_program *g, const uir_arena *a, const double *momenta, size_t chunk, double *out);
+#if defined(UIR_ASM)
+int uir_rows_packed(const uir_program *g, const uir_arena *a, double *out);
+#endif
+#endif
+
+/* a block's rows (bench --lanes): the packed VM, or the C rows on each lane */
+static void rows_block(const uir_arena *a, double *out)
+{
+#if defined(PAC_UIR_PACKED) && defined(UIR_ASM)
+    uir_rows_packed(&G, a, out);
+#else
+    for (size_t k = 0; k < a->ld; k++) {
+        uir_arena lane = *a;
+        lane.i = k;
+        uir_rows(&G, &lane, out + k);
+    }
+#endif
+}
 
 static void hash_bytes(const void *p, size_t n)
 {
@@ -615,20 +684,24 @@ static void hash_bytes(const void *p, size_t n)
     for (size_t k = 0; k < n; k++) { hash ^= b[k]; hash *= 1099511628211ull; }
 }
 
-/* doubles, every NaN hashed as one: a NaN's sign and payload depend on the compiler's operand order */
-static void hash_doubles(const double *x, size_t n)
-{
-    static const double canonical = NAN;
-    for (size_t k = 0; k < n; k++) hash_bytes(isnan(x[k]) ? &canonical : &x[k], sizeof(double));
-}
-
-/* the first difference of two arrays (by bits, any two NaNs equal, as above), or -1 */
-static long diff(const double *x, const double *y, size_t n)
-{
-    for (size_t k = 0; k < n; k++)
-        if (memcmp(&x[k], &y[k], sizeof(double)) != 0 && !(isnan(x[k]) && isnan(y[k]))) return (long)k;
-    return -1;
-}
+/* values of each element type (double; pac_real, pac_amp), every NaN hashed as one: a NaN's sign and
+ * payload depend on the compiler's operand order; and the first difference of two arrays (by bits, any
+ * two NaNs equal, as above), or -1 */
+#define HASH_DIFF(hname, dname, T)                                                                   \
+    static void hname(const T *x, size_t n)                                                          \
+    {                                                                                                \
+        static const T canonical = NAN;                                                              \
+        for (size_t k = 0; k < n; k++) hash_bytes(isnan(x[k]) ? &canonical : &x[k], sizeof(T));     \
+    }                                                                                                \
+    static long dname(const T *x, const T *y, size_t n)                                              \
+    {                                                                                                \
+        for (size_t k = 0; k < n; k++)                                                               \
+            if (memcmp(&x[k], &y[k], sizeof(T)) != 0 && !(isnan(x[k]) && isnan(y[k]))) return (long)k; \
+        return -1;                                                                                   \
+    }
+HASH_DIFF(hash_doubles, diff, double)
+HASH_DIFF(hash_reals, diff_r, pac_real)
+HASH_DIFF(hash_amps, diff_a, pac_amp)
 
 /* FNV-1a of a test's name: its random stream depends on its name, not on its place in the list */
 static uint64_t name_hash(const char *name)
@@ -645,6 +718,7 @@ typedef struct { long cases, failures, changed, nonfinite; } tally;
 static void run_case(const char *name, tally *t, const row *rows, int nrows, int layout)
 {
     size_t ld = irand(3) == 0 ? 1 + (size_t)irand(5) : 1, i = (size_t)irand((int)ld);
+    if (lanes) { ld = (size_t)lanes; i = 0; layout = 0; }
     static arena A, B, C;
     static size_t cap;
     static double *mom;
@@ -666,26 +740,41 @@ static void run_case(const char *name, tally *t, const row *rows, int nrows, int
     random_momenta(mom, ld, leg_step, component_step);
 
     uir_arena a = {A.forms, A.amps, A.planes, ld, i};
-    int status = layout ? uir_run_layout(&G, &a, mom + i, leg_step, component_step, A.out + i)
+    int status, rstatus = 0;
+    if (lanes) {
+#ifdef PAC_UIR_PACKED
+        status = uir_run_lanes(&G, &a, mom, ld, A.out);
+#else
+        status = -1;
+#endif
+        for (size_t k = 0; k < ld; k++) {   /* each lane up to its failing kernel; the first status */
+            B.i = k;
+            int s = ref_run(&B, rows, nrows, mom + k, leg_step, component_step);
+            if (rstatus == 0) rstatus = s;
+        }
+        B.i = 0;
+    } else {
+        status = layout ? uir_run_layout(&G, &a, mom + i, leg_step, component_step, A.out + i)
                         : uir_run(&G, &a, mom + i, A.out + i);
-    int rstatus = ref_run(&B, rows, nrows, mom + i, leg_step, component_step);
+        rstatus = ref_run(&B, rows, nrows, mom + i, leg_step, component_step);
+    }
 
     t->cases++;
     const char *what = NULL;
     long k = -1;
-    const double *x = NULL, *y = NULL;
+    double xv = 0, yv = 0;
     if (status != rstatus) what = "status";
-    else if ((k = diff(A.planes, B.planes, n_planes(ld))) >= 0) { what = "planes"; x = A.planes; y = B.planes; }
-    else if ((k = diff(A.amps, B.amps, n_amps(ld))) >= 0) { what = "amplitudes"; x = A.amps; y = B.amps; }
-    else if ((k = diff(A.forms, B.forms, n_forms(ld))) >= 0) { what = "forms"; x = A.forms; y = B.forms; }
-    else if ((k = diff(A.out, B.out, n_out(ld))) >= 0) { what = "outputs"; x = A.out; y = B.out; }
+    else if ((k = diff_r(A.planes, B.planes, n_planes(ld))) >= 0) { what = "planes"; xv = A.planes[k]; yv = B.planes[k]; }
+    else if ((k = diff_a(A.amps, B.amps, n_amps(ld))) >= 0) { what = "amplitudes"; xv = A.amps[k]; yv = B.amps[k]; }
+    else if ((k = diff(A.forms, B.forms, n_forms(ld))) >= 0) { what = "forms"; xv = A.forms[k]; yv = B.forms[k]; }
+    else if ((k = diff(A.out, B.out, n_out(ld))) >= 0) { what = "outputs"; xv = A.out[k]; yv = B.out[k]; }
     if (what) {
         if (t->failures++ < 3 || verbose) {
             fprintf(stderr, "FAIL %s case %ld: %s differ", name, t->cases, what);
-            if (x) {
+            if (k >= 0) {
                 size_t comp = (size_t)k / ld, pt = (size_t)k % ld;
                 fprintf(stderr, " at element %ld (row %zu of the array, point %zu of %zu, run at point %zu): vm %a, ref %a\n",
-                        k, comp, pt, ld, i, x[k], y[k]);
+                        k, comp, pt, ld, i, xv, yv);
             } else {
                 fprintf(stderr, ": vm %d, ref %d\n", status, rstatus);
             }
@@ -695,13 +784,13 @@ static void run_case(const char *name, tally *t, const row *rows, int nrows, int
     /* the rows did something: a current or an amplitude changed, or an output is not zero (uir_run
        zeroes them; the forms are recomputed by every case) */
     int nonzero_out = 0;
-    for (int h = 0; h < OUTS; h++) nonzero_out |= A.out[(size_t)h * ld + i] != 0.0;
-    if (diff(A.planes, C.planes, n_planes(ld)) >= 0 || diff(A.amps, C.amps, n_amps(ld)) >= 0 || nonzero_out)
+    for (int h = 0; h < OUTS; h++) for (size_t k = 0; k < (lanes ? ld : 1); k++) nonzero_out |= A.out[(size_t)h * ld + (lanes ? k : i)] != 0.0;
+    if (diff_r(A.planes, C.planes, n_planes(ld)) >= 0 || diff_a(A.amps, C.amps, n_amps(ld)) >= 0 || nonzero_out)
         t->changed++;
     for (size_t e = 0; e < n_planes(ld); e++) if (!isfinite(A.planes[e])) { t->nonfinite++; break; }
     hash_bytes(&status, sizeof status);
-    hash_doubles(A.planes, n_planes(ld));
-    hash_doubles(A.amps, n_amps(ld));
+    hash_reals(A.planes, n_planes(ld));
+    hash_amps(A.amps, n_amps(ld));
     hash_doubles(A.forms, n_forms(ld));
     hash_doubles(A.out, n_out(ld));
 }
@@ -811,26 +900,32 @@ static void bench(int target)
     };
     static row rows[MAXROWS];
     arena A, S;
-    arena_alloc(&A, 1); arena_alloc(&S, 1);
+    size_t const ld = lanes ? (size_t)lanes : 1;   /* --lanes: a block, ns per row and point */
+    arena_alloc(&A, ld); arena_alloc(&S, ld);
     A.i = S.i = 0;
-    double mom[4 * LEGS];
-    printf("%-24s %8s %10s %10s\n", "rows", "count", "ns/row", "Mrows/s");
+    double mom[4 * LEGS * 8];
+    printf("%-24s %8s %10s %10s\n", "rows", "count", lanes ? "ns/row/pt" : "ns/row", "Mrows/s");
     for (size_t b = 0; b < sizeof kinds / sizeof kinds[0]; b++) {
         make_tables();
         G.crossing_leg = NULL;
         int n = bench_rows(rows, kinds[b].kind, target);
         encode(rows, n);
         arena_random(&S);
-        random_momenta(mom, 1, 4, 1);
-        uir_arena a = {S.forms, S.amps, S.planes, 1, 0};
-        uir_forms(&G, &a, mom);                              /* the forms once */
+        random_momenta(mom, ld, 4 * ld, ld);
+        uir_arena a = {S.forms, S.amps, S.planes, ld, 0};
+        for (size_t k = 0; k < ld; k++) {                    /* the forms once */
+            a.i = k;
+            uir_forms_layout(&G, &a, mom + k, 4 * ld, ld);
+        }
+        a.i = 0;
         a.forms = A.forms; a.amplitudes = A.amps; a.planes = A.planes;
         long reps = 0;
         double t0 = now(), t = 0, sink = 0;
         do {
             for (int k = 0; k < 16; k++) {
                 arena_copy(&A, &S);                          /* the same values each time */
-                uir_rows(&G, &a, A.out);
+                if (lanes) rows_block(&a, A.out);
+                else uir_rows(&G, &a, A.out);
                 sink += A.out[0];
             }
             reps += 16;
@@ -840,7 +935,7 @@ static void bench(int target)
         double c0 = now();
         for (long k = 0; k < reps; k++) arena_copy(&A, &S);
         double tc = now() - c0;
-        double per = (t - tc) / ((double)reps * n) * 1e9;
+        double per = (t - tc) / ((double)reps * n * (double)ld) * 1e9;
         printf("%-24s %8d %10.2f %10.1f%s\n", kinds[b].name, n, per, 1e3 / per, sink == 12345.678 ? " " : "");
     }
     arena_free(&A); arena_free(&S);
@@ -874,6 +969,14 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[k], "--compare") && k + 1 < argc) against = argv[++k];
         else if (!strcmp(argv[k], "--bench")) bench_target = k + 1 < argc && argv[k + 1][0] != '-' ? atoi(argv[++k]) : 4096;
         else if (!strcmp(argv[k], "-v")) verbose = 1;
+        else if (!strcmp(argv[k], "--lanes")) {
+#ifdef PAC_UIR_PACKED
+            lanes = PAC_UIR_PACKED;
+#else
+            fprintf(stderr, "--lanes needs a build with PAC_UIR_PACKED (make PACKED=4|8 or ASM=avx2|avx512)\n");
+            return 2;
+#endif
+        }
         else { fprintf(stderr, "usage: %s [--cases N] [--seed S] [--only NAME] [--save F | --compare F] [-v] | --bench [ROWS]\n", argv[0]); return 2; }
     }
     init_program();

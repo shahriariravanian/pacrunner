@@ -953,6 +953,29 @@ def jit_kernel(app: dict, isa: str, what: str, folder) -> bytes:
     return code
 
 
+def jit_listings(app: dict, isa: str, folder, whats: Sequence[str]) -> Optional[list[str]]:
+    """the SIMD kernel of `app` for `isa` from symjit's own disassembler, one text per `dump` kind in `whats`
+    ("asm-simd;body;data=0;...": symjit >= 2.30.0, built with its cargo feature `disasm`, as the PyPI wheels
+    are); None if this symjit has none, or refuses one (e.g. a body that leaves itself: symjit says why on
+    stderr)"""
+    import os
+    import symjit
+    a = json.loads(json.dumps(app))
+    a["program"]["config"]["options"]["enable_simd512"] = isa == "avx512"
+    f = symjit.load_json(json.dumps(a))
+    path = Path(folder) / f"k{os.getpid()}.s"
+    try:
+        texts = []
+        for what in whats:
+            f.dump(str(path), what)
+            texts.append(path.read_text())
+        return texts
+    except (ValueError, OSError):
+        return None
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def compile_simd(path, prog: Lowered, isa: Optional[str] = None, precision: str = "f64", scalar: bool = False,
                  symbol_prefix: str = ""):
     """the folder of `prog` (see the module) for the instruction set `isa` ("avx2", "avx512", "neon";
