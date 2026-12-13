@@ -567,3 +567,6 @@ x86-64-v3 (AVX2, FMA, BMI2), `-O3 -march=x86-64-v3 -flto=auto`, each part kept o
 takes it; elsewhere `-O3`. `-ffp-contract=off` is always added, so the values are those of any other
 flags, bit for bit. A library built for x86-64-v3 refuses to initialize (with a message) on a CPU without
 it: build it on the machine that runs it, or give `cflags` (`--cflags`) explicitly.
+`fastmath = True` (`--fastmath`, `Artifact.compile(fastmath=True)`) compiles the C with
+`-ffp-contract=fast` instead: fused multiply-adds, a few % faster on the CPU, the values within rounding
+of the others but not the same bits (`"fastmath": true` in `umami_pac.json`).

@@ -240,7 +240,7 @@ class Artifact:
         return self.path.parent / ".pacrunner-build" / self.path.name / name
 
     def compile(self, folder=None, device="cpu", precision="f64", parameters=None, interpreter=False, force=False,
-                single=False):
+                single=False, fastmath=False):
         """PacRunner's UMAMI libraries of this provider: the export (export()), then umami_libraries
         (pacrunner.umami) into `folder` (default: default_folder()); returns the Provider. Skipped when
         `folder` holds libraries of the same artifact, provider, parameters, device, precision, pacrunner
@@ -250,7 +250,8 @@ class Artifact:
         CPU provider), "metal" (an Apple GPU, a CPU provider, macOS; always mixed f32/df64), "gpu" (this
         system's: metal on macOS, cuda elsewhere), "cuda_provider" or its alias "cuda_full" (MadSpace's GPU
         runtime); precision "f64", "mixed" (a GPU device) or "split" (a SIMD device). single: one library for the
-        provider (umami_libraries(..., single=True): the stock library's interface; cpu, cpu-jit, SIMD devices)."""
+        provider (umami_libraries(..., single=True): the stock library's interface; cpu, cpu-jit, SIMD devices).
+        fastmath: the C compiled with -ffp-contract=fast (umami_libraries): faster, not the same bits."""
         from .kernels import require_symjit, symjit_fingerprint
         from .umami import umami_libraries
         require_symjit()   # symjit >= 2.29, before the export
@@ -262,6 +263,8 @@ class Artifact:
                  "single": bool(single),
                  "interpreter": bool(interpreter), "parameters": dict(sorted((parameters or {}).items())),
                  "pacrunner": source_revision(), "symjit": symjit_fingerprint()}   # the kernels' C
+        if fastmath:
+            stamp["fastmath"] = True
         if not force and (folder / "umami_pac.json").is_file() and (folder / STAMP).is_file():
             if _read(folder / STAMP) == stamp and stamp["pacrunner"] is not None and not stamp["pacrunner"].endswith("+"):
                 return Provider(folder)
@@ -269,6 +272,6 @@ class Artifact:
         (folder / STAMP).unlink(missing_ok=True)
         export = self.export(folder / "export.json", parameters)
         umami_libraries(export, self.metadata_path, folder, device=device, precision=precision, interpreter=interpreter,
-                        quiet=True, single=single)
+                        quiet=True, single=single, fastmath=bool(fastmath))
         (folder / STAMP).write_text(json.dumps(stamp, indent=1))
         return Provider(folder)
