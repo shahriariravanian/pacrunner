@@ -69,7 +69,7 @@ def main():
         name = os.path.basename(os.path.dirname(os.path.abspath(table_path)))
         stock_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(table_path)))),
                                   f"libamplicol_{name}.so")
-        stock = context.load_matrix_element(stock_path, libs.artifact, libs.parameters)
+        stock = context.load_matrix_element(stock_path, str(libs.artifact), libs.parameters)
     rng = np.random.default_rng(20261115)
     total = {"runtime": 0.0, "direct": 0.0, "stock": 0.0}
     for c in range(libs.channels):
