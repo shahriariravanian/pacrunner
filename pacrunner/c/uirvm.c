@@ -352,7 +352,13 @@ PAC_FN static int uir_straight_rows(const uir_program *g, const uir_arena *a, do
 #endif
 #include <stddef.h>
 /* the layout the assembly reads (uirvm_a64.S) */
-_Static_assert(offsetof(uir_program, rows) == 24, "uir_program.rows: uirvm_a64.S");
+_Static_assert(offsetof(uir_program, rows) == 24 && offsetof(uir_program, edges) == 40 &&
+               offsetof(uir_program, factors) == 56 && offsetof(uir_program, list_first) == 104 &&
+               offsetof(uir_program, list_factor) == 112 && offsetof(uir_program, weights) == 176 &&
+               offsetof(uir_program, rfactors) == 208, "uir_program: uirvm_a64.S's G_*");
+_Static_assert(offsetof(uir_arena, amplitudes) == 8 && offsetof(uir_arena, planes) == 16 &&
+               offsetof(uir_arena, ld) == 24 && offsetof(uir_arena, i) == 32, "uir_arena: uirvm_a64.S's A_*");
+_Static_assert(sizeof(pac_real) == 8 && sizeof(pac_amp) == 8, "uirvm_a64.S: double planes and amplitudes");
 _Static_assert(sizeof(acc_cplx) == 16, "the vertex runs' sum: 6 x 16 bytes on uirvm_a64.S's stack");
 
 #define UIR_ASM_FN __attribute__((visibility("hidden"), noinline, used))
