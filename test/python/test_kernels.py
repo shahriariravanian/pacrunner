@@ -275,7 +275,7 @@ class SymjitVersion(unittest.TestCase):
         with mock.patch("pacrunner.kernels.mir.symjit_version", return_value="2.28.3"):
             with self.assertRaises(kernels.MirError) as e:
                 kernels.require_symjit()
-            self.assertIn("symjit>=2.29", str(e.exception))
+            self.assertIn("symjit>=2.30", str(e.exception))   # the hint: the pinned release
 
     @unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.29")
     def test_the_installed_symjit(self):
