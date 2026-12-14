@@ -111,12 +111,20 @@ PAC_FN static UIR_INLINE void vertex_row(const uir_program *g, const uir_arena *
     uint32_t d = edge_start(g, UIR_D(w));
     rcplx s = rmul(rget(g->rscales, UIR_T(w)), rget(g->rfactors, UIR_X(w)));
     uint32_t first = UIR_FIRST(w), set = UIR_SET(w);
+#ifdef PAC_FUSED   /* the fused rows (pacops.h): the sum + v_j s as FCMLA's chain onto it */
+    for (int j = 0; j < n; j++) {
+        if (!first) acc[j] = dof(rcmla(rof(acc[j]), rget(v, j), s));
+        else if (set) acc[j] = dof(rmul(rget(v, j), s));
+        else acc[j] = dof(rcmla(load1(a, d + j), rget(v, j), s));
+    }
+#else
     for (int j = 0; j < n; j++) {
         acc_cplx c = ACC_OF(rmul(rget(v, j), s));
         if (!first) acc[j] = ACC_ADD(acc[j], c);
         else if (set) acc[j] = c;
         else acc[j] = ACC_ADD(ACC_OF(load1(a, d + j)), c);
     }
+#endif
     if (UIR_LAST(w))
         for (int j = 0; j < n; j++) store1(a, d + j, ACC_STORE(acc[j]));
 }
@@ -462,7 +470,7 @@ PAC_FN int uir_rows(const uir_program *g, const uir_arena *a, double *out)
 #ifdef UIR_STRAIGHT
     return uir_straight_rows(g, a, out);
 #endif
-#if defined(UIR_ASM) && !defined(UIR_ASM_MIXED)
+#if defined(UIR_ASM) && !defined(UIR_ASM_MIXED) && !defined(PAC_FUSED)   /* PAC_FUSED: the packed VM's only */
     return uir_rows_asm(g, a, out);
 #endif
     acc_cplx acc[UIR_MAX_COMPONENTS];   /* the fused run's sum (registers: every index is a constant where used) */

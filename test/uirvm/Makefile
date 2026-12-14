@@ -33,6 +33,12 @@ endif
 ifeq ($(FCMLA),1)
 PACFLAGS += -DPAC_FCMLA
 endif
+# FUSED=1 (with FCMLA): the fused rows (PAC_FUSED, pacops.h: the sums of products as fmla/fmls chains); with
+# ASM=neon the packed VM's fused build, its reference PACKED=2 FCMLA=1 FUSED=1 (the scalar VM in C then)
+FUSED ?=
+ifeq ($(FUSED),1)
+PACFLAGS += -DPAC_FUSED
+endif
 # the packed VM (experimental): ASM=avx2 (4 lanes) or avx512 (8), uirvm_x64_packed.S beside uirvm_x64.s;
 # PACKED=4 or 8 alone: the same lanes' path in C (uir_run_lanes on each lane: the reference for --lanes)
 # aarch64 (branch a64, AARCH64.md): ASM=neon the packed VM (uirvm_a64_packed.S, 2 lanes, with PAC_FCMLA; its
@@ -100,7 +106,7 @@ fcmla_probe: fcmla_probe.c $(UIRVM_DIR)/pacops.h
 	$(CC) $(CFLAGS) $(PACFLAGS) $(if $(filter aarch64,$(ARCH)),-march=armv8.3-a) -o $@ fcmla_probe.c -lm
 
 uirvm_a64_packed.o: $(UIRVM_DIR)/uirvm_a64_packed.S
-	$(CC) -c -o $@ $<
+	$(CC) $(PACFLAGS) -c -o $@ $<
 
 uirvm_a64_mixed.o: $(UIRVM_DIR)/uirvm_a64_mixed.S
 	$(CC) -c -o $@ $<

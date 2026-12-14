@@ -18,6 +18,9 @@
  * register), then used by element (ZMULVC, ZMULCV). Sums, differences and negations are the C's, in its order
  * (x - (-y) as x + y and (-x) + y as y - x: the same bits).
  *
+ * PAC_FUSED (the fused rows, pacops.h): the sums of products as fmla/fmls chains onto the sum (ZMLA, ZMLS, ZMLAI,
+ * ZMLSI; fmla/fmls by the real k or forms), in the C's order: the PAC_FUSED C VM's bits.
+ *
  * SOURCE and the kernels call uirvm.c's helpers (uir_asm_lanes_source: the C rows on each lane in turn;
  * uir_asm_lanes_kernel: the program's uir_stub_lanes). */
 
@@ -107,6 +110,48 @@
     fsub v\di\().2d, v\ai\().2d, v\bi\().2d
 .endm
 
+/* the fused rows' accumulations (pacops.h's rcmla, rcmls, rcmla_i, rcmls_i): (dr, di) +-= [i] (nr, ni) (mr, mi) */
+.macro ZMLA dr, di, nr, ni, mr, mi
+    fmla v\dr\().2d, v\nr\().2d, v\mr\().2d
+    fmls v\dr\().2d, v\ni\().2d, v\mi\().2d
+    fmla v\di\().2d, v\nr\().2d, v\mi\().2d
+    fmla v\di\().2d, v\ni\().2d, v\mr\().2d
+.endm
+.macro ZMLS dr, di, nr, ni, mr, mi
+    fmls v\dr\().2d, v\nr\().2d, v\mr\().2d
+    fmla v\dr\().2d, v\ni\().2d, v\mi\().2d
+    fmls v\di\().2d, v\nr\().2d, v\mi\().2d
+    fmls v\di\().2d, v\ni\().2d, v\mr\().2d
+.endm
+.macro ZMLAI dr, di, nr, ni, mr, mi
+    fmls v\dr\().2d, v\nr\().2d, v\mi\().2d
+    fmls v\dr\().2d, v\ni\().2d, v\mr\().2d
+    fmla v\di\().2d, v\nr\().2d, v\mr\().2d
+    fmls v\di\().2d, v\ni\().2d, v\mi\().2d
+.endm
+.macro ZMLSI dr, di, nr, ni, mr, mi
+    fmla v\dr\().2d, v\nr\().2d, v\mi\().2d
+    fmla v\dr\().2d, v\ni\().2d, v\mr\().2d
+    fmls v\di\().2d, v\nr\().2d, v\mr\().2d
+    fmla v\di\().2d, v\ni\().2d, v\mi\().2d
+.endm
+/* (dr, di) += (nr, ni) x c, c a constant (rcmla(d, n, c)) */
+.macro ZMLAVC dr, di, nr, ni, c
+    fmla v\dr\().2d, v\nr\().2d, v\c\().d[0]
+    fmls v\dr\().2d, v\ni\().2d, v\c\().d[1]
+    fmla v\di\().2d, v\nr\().2d, v\c\().d[1]
+    fmla v\di\().2d, v\ni\().2d, v\c\().d[0]
+.endm
+.macro ZZERO r, i
+    movi v\r\().2d, #0
+    movi v\i\().2d, #0
+.endm
+/* (dr, di) op= l_a x r_b, l_a from memory into v0, v1 */
+.macro FLR op, dr, di, a, rr, ri
+    ldp q0, q1, [x10, #(32 * \a)]
+    \op \dr, \di, 0, 1, \rr, \ri
+.endm
+
 /* x<xd> = the address of edge w<we>'s first component (edge_start = 2 (edges[e] & 0x7fff): 64 bytes per unit) */
 .macro EDGE_PLANE xd, we
     ldr w\xd, [x26, \we, uxtw #2]
@@ -131,6 +176,17 @@
 /* dot_real: (dr, di) = ((a0 b0 - a1 b1) - a2 b2) - a3 b3, a the complex vectors (v<a>, v<a+1>), ..., b real
  * vectors v<b0>..v<b3>; v<t> a scratch register */
 .macro DOTR dr, di, a0r, a0i, a1r, a1i, a2r, a2i, a3r, a3i, b0, b1, b2, b3, t
+#ifdef PAC_FUSED
+    fmul v\dr\().2d, v\a0r\().2d, v\b0\().2d
+    fmul v\di\().2d, v\a0i\().2d, v\b0\().2d
+    fmls v\dr\().2d, v\a1r\().2d, v\b1\().2d
+    fmls v\di\().2d, v\a1i\().2d, v\b1\().2d
+    fmls v\dr\().2d, v\a2r\().2d, v\b2\().2d
+    fmls v\di\().2d, v\a2i\().2d, v\b2\().2d
+    fmls v\dr\().2d, v\a3r\().2d, v\b3\().2d
+    fmls v\di\().2d, v\a3i\().2d, v\b3\().2d
+    .exitm
+#endif
     fmul v\dr\().2d, v\a0r\().2d, v\b0\().2d
     fmul v\di\().2d, v\a0i\().2d, v\b0\().2d
     fmul v\t\().2d, v\a1r\().2d, v\b1\().2d
@@ -176,6 +232,18 @@
     fadd v\r\().2d, v0.2d, v\r\().2d
     fadd v\i\().2d, v1.2d, v\i\().2d
 .endm
+.macro VJF_PLANE j, r, i               /* rcmla(plane, o, s) */
+    ldp q0, q1, [x9], #32
+    ZMLAVC 0, 1, \r, \i, 7
+    mov v\r\().16b, v0.16b
+    mov v\i\().16b, v1.16b
+.endm
+.macro VJF_ACC j, r, i                 /* rcmla(acc, o, s) */
+    ldp q0, q1, [sp, #(32 * \j)]
+    ZMLAVC 0, 1, \r, \i, 7
+    mov v\r\().16b, v0.16b
+    mov v\i\().16b, v1.16b
+.endm
 .macro VJ_SAVE j, r, i
     stp q\r, q\i, [sp, #(32 * \j)]
 .endm
@@ -191,9 +259,20 @@
     add x12, x27, x4, lsl #4
     ldr q3, [x12]
     CMUL 7, 2, 3, 4                     /* s = rmul(scale T, factor X) */
-    VJ_ALL VJ_SCALE, \n
     ubfx w2, w0, #9, #13
     EDGE_PLANE 9, w2
+#ifdef PAC_FUSED
+    tbz w0, #7, 1f                      /* not FIRST: the sum so far + o s */
+    tbnz w0, #6, 4f                     /* FIRST, SET: o s */
+    VJ_ALL VJF_PLANE, \n                /* FIRST: the plane + o s */
+    ubfx w2, w0, #9, #13
+    EDGE_PLANE 9, w2
+    b 2f
+4:  VJ_ALL VJ_SCALE, \n
+    b 2f
+1:  VJ_ALL VJF_ACC, \n
+#else
+    VJ_ALL VJ_SCALE, \n
     tbz w0, #7, 1f                      /* not FIRST: the sum so far */
     tbnz w0, #6, 2f                     /* FIRST, SET: c */
     VJ_ALL VJ_PLANE, \n                 /* FIRST: the plane + c */
@@ -201,6 +280,7 @@
     EDGE_PLANE 9, w2
     b 2f
 1:  VJ_ALL VJ_ACC, \n
+#endif
 2:  tbnz w0, #8, 3f
     VJ_ALL VJ_SAVE, \n
     NEXT
@@ -258,12 +338,18 @@
     lsl x9, x9, #2
     madd x9, x9, x25, x24
     fmul v16.2d, v4.2d, v4.2d
+#ifdef PAC_FUSED
+    fmls v16.2d, v5.2d, v5.2d
+    fmls v16.2d, v6.2d, v6.2d
+    fmls v16.2d, v7.2d, v7.2d
+#else
     fmul v18.2d, v5.2d, v5.2d
     fsub v16.2d, v16.2d, v18.2d
     fmul v18.2d, v6.2d, v6.2d
     fsub v16.2d, v16.2d, v18.2d
     fmul v18.2d, v7.2d, v7.2d
     fsub v16.2d, v16.2d, v18.2d
+#endif
     fmov v18.2d, #1.0
     fdiv v16.2d, v18.2d, v16.2d
     lsr w4, w1, #26
@@ -555,6 +641,28 @@ Lreduce:                /* out[D] += weight N x |amplitude T (x scale X, unless 
 Lp_weyl_a:              /* o0 = ((-i c0 k3 - i c1 k1) + c1 k2) + i c0 k0; o1 = ((-c0 k2 - i c0 k1) + i c1 k0) + i c1 k3 */
     PHEAD
     WEYL_C
+#ifdef PAC_FUSED
+    fmul v20.2d, v1.2d, v7.2d           /* o0 = -i c0 k3 */
+    fmul v21.2d, v0.2d, v7.2d
+    fneg v21.2d, v21.2d
+    fmla v20.2d, v3.2d, v5.2d           /* - i c1 k1 */
+    fmls v21.2d, v2.2d, v5.2d
+    fmla v20.2d, v2.2d, v6.2d           /* + c1 k2 */
+    fmla v21.2d, v3.2d, v6.2d
+    fmls v20.2d, v1.2d, v4.2d           /* + i c0 k0 */
+    fmla v21.2d, v0.2d, v4.2d
+    fmul v22.2d, v0.2d, v6.2d           /* o1 = -c0 k2 */
+    fneg v22.2d, v22.2d
+    fmul v23.2d, v1.2d, v6.2d
+    fneg v23.2d, v23.2d
+    fmla v22.2d, v1.2d, v5.2d           /* - i c0 k1 */
+    fmls v23.2d, v0.2d, v5.2d
+    fmls v22.2d, v3.2d, v4.2d           /* + i c1 k0 */
+    fmla v23.2d, v2.2d, v4.2d
+    fmls v22.2d, v3.2d, v7.2d           /* + i c1 k3 */
+    fmla v23.2d, v2.2d, v7.2d
+    WEYL_OUT
+#endif
     fmul v20.2d, v1.2d, v7.2d           /* o0.re = ((c0i k3 + c1i k1) + c1r k2) - c0i k0 */
     fmul v24.2d, v3.2d, v5.2d
     fadd v20.2d, v20.2d, v24.2d
@@ -590,6 +698,28 @@ Lp_weyl_a:              /* o0 = ((-i c0 k3 - i c1 k1) + c1 k2) + i c0 k0; o1 = (
 Lp_weyl_b:              /* o0 = ((-c1 k2 + i c0 k0) + i c0 k3) + i c1 k1; o1 = ((-i c1 k3 + c0 k2) + i c0 k1) + i c1 k0 */
     PHEAD
     WEYL_C
+#ifdef PAC_FUSED
+    fmul v20.2d, v2.2d, v6.2d           /* o0 = -c1 k2 */
+    fneg v20.2d, v20.2d
+    fmul v21.2d, v3.2d, v6.2d
+    fneg v21.2d, v21.2d
+    fmls v20.2d, v1.2d, v4.2d           /* + i c0 k0 */
+    fmla v21.2d, v0.2d, v4.2d
+    fmls v20.2d, v1.2d, v7.2d           /* + i c0 k3 */
+    fmla v21.2d, v0.2d, v7.2d
+    fmls v20.2d, v3.2d, v5.2d           /* + i c1 k1 */
+    fmla v21.2d, v2.2d, v5.2d
+    fmul v22.2d, v3.2d, v7.2d           /* o1 = -i c1 k3 */
+    fmul v23.2d, v2.2d, v7.2d
+    fneg v23.2d, v23.2d
+    fmla v22.2d, v0.2d, v6.2d           /* + c0 k2 */
+    fmla v23.2d, v1.2d, v6.2d
+    fmls v22.2d, v1.2d, v5.2d           /* + i c0 k1 */
+    fmla v23.2d, v0.2d, v5.2d
+    fmls v22.2d, v3.2d, v4.2d           /* + i c1 k0 */
+    fmla v23.2d, v2.2d, v4.2d
+    WEYL_OUT
+#endif
     fmul v20.2d, v2.2d, v6.2d           /* o0.re = ((-(c1r k2) - c0i k0) - c0i k3) - c1i k1 */
     fneg v20.2d, v20.2d
     fmul v24.2d, v1.2d, v4.2d
@@ -640,9 +770,29 @@ Lp_vector:              /* out_j = c_j x s, s = rmulr(rmul(factor, (0, -1)), n) 
 
 /* ---- vertices: the values o_j into v20.., then VTAIL ---- */
 
+/* the fused wedge's component: (dr, di) = l_a r_b - l_b r_a */
+.macro WEDGE_F dr, di, a, rbr, rbi, b, rar, rai
+    ZZERO \dr, \di
+    FLR ZMLA, \dr, \di, \a, \rbr, \rbi
+    FLR ZMLS, \dr, \di, \b, \rar, \rai
+.endm
+
 Lv_weyl_vector_a:       /* l Weyl, r vector -> Weyl; p_ab = l_a r_b */
     VHEAD
     LOAD_R
+#ifdef PAC_FUSED
+    ZZERO 20, 21                        /* o0 = ((-i l0 r3 - i l1 r1) + l1 r2) + i l0 r0 */
+    FLR ZMLSI, 20, 21, 0, 18, 19
+    FLR ZMLSI, 20, 21, 1, 14, 15
+    FLR ZMLA, 20, 21, 1, 16, 17
+    FLR ZMLAI, 20, 21, 0, 12, 13
+    ZZERO 22, 23                        /* o1 = ((-l0 r2 - i l0 r1) + i l1 r0) + i l1 r3 */
+    FLR ZMLS, 22, 23, 0, 16, 17
+    FLR ZMLSI, 22, 23, 0, 14, 15
+    FLR ZMLAI, 22, 23, 1, 12, 13
+    FLR ZMLAI, 22, 23, 1, 18, 19
+    VTAIL 2
+#endif
     PLR 2, 3, 0, 18, 19                 /* p03 */
     PLR 4, 5, 1, 14, 15                 /* p11 */
     fadd v20.2d, v3.2d, v5.2d           /* o0.re = ((p03.im + p11.im) + p12.re) - p00.im */
@@ -669,6 +819,19 @@ Lv_weyl_vector_a:       /* l Weyl, r vector -> Weyl; p_ab = l_a r_b */
 Lv_weyl_vector_b:
     VHEAD
     LOAD_R
+#ifdef PAC_FUSED
+    ZZERO 20, 21                        /* o0 = ((-l1 r2 + i l0 r0) + i l0 r3) + i l1 r1 */
+    FLR ZMLS, 20, 21, 1, 16, 17
+    FLR ZMLAI, 20, 21, 0, 12, 13
+    FLR ZMLAI, 20, 21, 0, 18, 19
+    FLR ZMLAI, 20, 21, 1, 14, 15
+    ZZERO 22, 23                        /* o1 = ((-i l1 r3 + l0 r2) + i l0 r1) + i l1 r0 */
+    FLR ZMLSI, 22, 23, 1, 18, 19
+    FLR ZMLA, 22, 23, 0, 16, 17
+    FLR ZMLAI, 22, 23, 0, 14, 15
+    FLR ZMLAI, 22, 23, 1, 12, 13
+    VTAIL 2
+#endif
     PLR 2, 3, 1, 16, 17                 /* p12 */
     PLR 4, 5, 0, 12, 13                 /* p00 */
     fneg v20.2d, v2.2d                  /* o0.re = ((-p12.re - p00.im) - p03.im) - p11.im */
@@ -695,6 +858,25 @@ Lv_weyl_vector_b:
 Lv_tensor_vector:       /* l tensor (6), r vector -> vector */
     VHEAD
     LOAD_R
+#ifdef PAC_FUSED
+    ZZERO 20, 21
+    FLR ZMLA, 20, 21, 0, 14, 15
+    FLR ZMLA, 20, 21, 1, 16, 17
+    FLR ZMLA, 20, 21, 2, 18, 19
+    ZZERO 22, 23
+    FLR ZMLA, 22, 23, 0, 12, 13
+    FLR ZMLA, 22, 23, 3, 16, 17
+    FLR ZMLA, 22, 23, 4, 18, 19
+    ZZERO 24, 25
+    FLR ZMLA, 24, 25, 1, 12, 13
+    FLR ZMLS, 24, 25, 3, 14, 15
+    FLR ZMLA, 24, 25, 5, 18, 19
+    ZZERO 26, 27
+    FLR ZMLA, 26, 27, 2, 12, 13
+    FLR ZMLS, 26, 27, 4, 14, 15
+    FLR ZMLS, 26, 27, 5, 16, 17
+    VTAIL 4
+#endif
     PLR 20, 21, 0, 14, 15               /* o0 = (l0 r1 + l1 r2) + l2 r3 */
     PLR 2, 3, 1, 16, 17
     ZADD 20, 21, 20, 21, 2, 3
@@ -720,6 +902,15 @@ Lv_tensor_vector:       /* l tensor (6), r vector -> vector */
 Lv_vector_wedge:        /* l, r vectors -> tensor: l_a r_b - l_b r_a */
     VHEAD
     LOAD_R
+#ifdef PAC_FUSED
+    WEDGE_F 20, 21, 0, 14, 15, 1, 12, 13
+    WEDGE_F 22, 23, 0, 16, 17, 2, 12, 13
+    WEDGE_F 24, 25, 0, 18, 19, 3, 12, 13
+    WEDGE_F 26, 27, 1, 16, 17, 2, 14, 15
+    WEDGE_F 28, 29, 1, 18, 19, 3, 14, 15
+    WEDGE_F 30, 31, 2, 18, 19, 3, 16, 17
+    VTAIL 6
+#endif
     PLR 20, 21, 0, 14, 15
     PLR 2, 3, 1, 12, 13
     ZSUB 20, 21, 20, 21, 2, 3
@@ -742,6 +933,14 @@ Lv_vector_wedge:        /* l, r vectors -> tensor: l_a r_b - l_b r_a */
 
 /* the three-vector vertices' common part: l.r into (v6, v7), from l (memory) and r (v12-v19) */
 .macro DOT_LR
+#ifdef PAC_FUSED
+    ZZERO 6, 7
+    FLR ZMLA, 6, 7, 0, 12, 13
+    FLR ZMLS, 6, 7, 1, 14, 15
+    FLR ZMLS, 6, 7, 2, 16, 17
+    FLR ZMLS, 6, 7, 3, 18, 19
+    .exitm
+#endif
     PLR 6, 7, 0, 12, 13
     PLR 2, 3, 1, 14, 15
     ZSUB 6, 7, 6, 7, 2, 3
@@ -754,6 +953,21 @@ Lv_vector_wedge:        /* l, r vectors -> tensor: l_a r_b - l_b r_a */
 /* l's 4 components into v0-v5 would not fit beside the rest: dot_real of l reads them from memory into
  * (v0, v1) one at a time; (dr, di) = l . b (b real: v<b0>..v<b3>) */
 .macro DOTR_L dr, di, b0, b1, b2, b3
+#ifdef PAC_FUSED
+    ldp q0, q1, [x10]
+    fmul v\dr\().2d, v0.2d, v\b0\().2d
+    fmul v\di\().2d, v1.2d, v\b0\().2d
+    ldp q0, q1, [x10, #32]
+    fmls v\dr\().2d, v0.2d, v\b1\().2d
+    fmls v\di\().2d, v1.2d, v\b1\().2d
+    ldp q0, q1, [x10, #64]
+    fmls v\dr\().2d, v0.2d, v\b2\().2d
+    fmls v\di\().2d, v1.2d, v\b2\().2d
+    ldp q0, q1, [x10, #96]
+    fmls v\dr\().2d, v0.2d, v\b3\().2d
+    fmls v\di\().2d, v1.2d, v\b3\().2d
+    .exitm
+#endif
     ldp q0, q1, [x10]
     fmul v\dr\().2d, v0.2d, v\b0\().2d
     fmul v\di\().2d, v1.2d, v\b0\().2d
@@ -777,6 +991,18 @@ Lv_vector_wedge:        /* l, r vectors -> tensor: l_a r_b - l_b r_a */
 /* output j of a three-vector vertex: (o) = lr (v6, v7) x uv_j (v<uv>) + t, t = rmul(lv, r_j) - rmul(ru, l_j)
  * (lv: v8, v9; ru: v10, v11), doubled when <two> */
 .macro THREE_J or, oi, j, rr, ri, uv, two
+#ifdef PAC_FUSED                        /* t = lv r_j - ru l_j (fused); o = [2] t + lr uv (fused) */
+    ZZERO \or, \oi
+    ZMLA \or, \oi, 8, 9, \rr, \ri
+    ldp q0, q1, [x10, #(32 * \j)]
+    ZMLS \or, \oi, 10, 11, 0, 1
+.if \two
+    ZADD \or, \oi, \or, \oi, \or, \oi
+.endif
+    fmla v\or\().2d, v6.2d, v\uv\().2d
+    fmla v\oi\().2d, v7.2d, v\uv\().2d
+    .exitm
+#endif
     fmul v\or\().2d, v6.2d, v\uv\().2d
     fmul v\oi\().2d, v7.2d, v\uv\().2d
     ZMUL 2, 3, 8, 9, \rr, \ri

@@ -103,6 +103,22 @@ PAC_FN static inline rcplx rmul(rcplx a, rcplx b) { return rx(a.re * b.re - a.im
 #endif
 PAC_FN static inline rcplx rmulr(rcplx a, pac_real x) { return rx(a.re * x, a.im * x); }
 PAC_FN static inline rcplx rmul_i(rcplx a) { return rx(-a.im, a.re); }
+#ifdef PAC_FUSED
+/* EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md, "fused rows"): the current rows' sums of products as fused
+ * multiply-adds (AArch64's fmla/fmls), each term added to (subtracted from) the sum in the C's order: c + a b, c - a b,
+ * c + i a b, c - i a b (a b as FCMLA's chain onto c), and c +- a x, c +- i a x (x real). Off by default. */
+#if !defined(PAC_FCMLA) || defined(PAC_MIXED)
+#error "PAC_FUSED: with PAC_FCMLA, the double build's"
+#endif
+PAC_FN static inline rcplx rcmla(rcplx c, rcplx a, rcplx b) { return rx(fma(-a.im, b.im, fma(a.re, b.re, c.re)), fma(a.im, b.re, fma(a.re, b.im, c.im))); }
+PAC_FN static inline rcplx rcmls(rcplx c, rcplx a, rcplx b) { return rx(fma(a.im, b.im, fma(-a.re, b.re, c.re)), fma(-a.im, b.re, fma(-a.re, b.im, c.im))); }
+PAC_FN static inline rcplx rcmla_i(rcplx c, rcplx a, rcplx b) { return rx(fma(-a.im, b.re, fma(-a.re, b.im, c.re)), fma(-a.im, b.im, fma(a.re, b.re, c.im))); }
+PAC_FN static inline rcplx rcmls_i(rcplx c, rcplx a, rcplx b) { return rx(fma(a.im, b.re, fma(a.re, b.im, c.re)), fma(a.im, b.im, fma(-a.re, b.re, c.im))); }
+PAC_FN static inline rcplx rfmar(rcplx c, rcplx a, pac_real x) { return rx(fma(a.re, x, c.re), fma(a.im, x, c.im)); }
+PAC_FN static inline rcplx rfmsr(rcplx c, rcplx a, pac_real x) { return rx(fma(-a.re, x, c.re), fma(-a.im, x, c.im)); }
+PAC_FN static inline rcplx rfmar_i(rcplx c, rcplx a, pac_real x) { return rx(fma(-a.im, x, c.re), fma(a.re, x, c.im)); }
+PAC_FN static inline rcplx rfmsr_i(rcplx c, rcplx a, pac_real x) { return rx(fma(a.im, x, c.re), fma(-a.re, x, c.im)); }
+#endif
 PAC_FN static inline rcplx rcombine(rcplx old, rcplx value, int mode) { return mode == MODE_ADD ? radd(old, value) : value; }
 PAC_FN static inline void rput2(pac_real *out, rcplx a, rcplx b) { rput(out, 0, a); rput(out, 1, b); }
 PAC_FN static inline void rput4(pac_real *out, rcplx a, rcplx b, rcplx c, rcplx d)

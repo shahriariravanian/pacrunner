@@ -523,6 +523,8 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
                 sources += objects
                 asm += [f"-DPAC_UIR_PACKED={LANES[mode]}", "-DPAC_SIMD", "-DPAC_SIMD_ISA_NEON=1",
                         '-DPAC_SIMD_DEVICE="cpu-vm-neon"', '-DPAC_SIMD_NEEDS="NEON"', "-pthread"]
+                if os.environ.get("PACRUNNER_UIR_FUSED", "") == "1":
+                    asm += ["-DPAC_FUSED"]   # the fused rows (fmla/fmls; pacops.h): the packed VM's only
         elif mode in ("1", "avx2", "avx512"):
             # EXPERIMENTAL (branch asm): the interpreter's uir_rows in x86-64 assembly (c/uirvm_x64.s); avx2,
             # avx512: blocks of 4 or 8 events through umami_pac.c's PAC_SIMD path (plans/uirvm-asm/PACKED.md)
@@ -541,6 +543,8 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
                         f'-DPAC_SIMD_DEVICE="cpu-vm-{mode}"', f'-DPAC_SIMD_NEEDS="{needs}"', "-pthread"]
         elif interpreter and os.environ.get("PACRUNNER_UIR_FCMLA", "") == "1":
             asm = ["-DPAC_FCMLA"]   # EXPERIMENTAL (branch a64): the C interpreter as the aarch64 assembly VM computes
+            if os.environ.get("PACRUNNER_UIR_FUSED", "") == "1":
+                asm += ["-DPAC_FUSED"]   # as PACRUNNER_UIR_ASM=neon PACRUNNER_UIR_FUSED=1 computes
         _run([*cc, *cflags, "-std=c99", _contract(fastmath), "-fPIC", "-fvisibility=hidden", *asm, "-shared", "-o", so,
               *sources, "-lm"])
     return str(so)
