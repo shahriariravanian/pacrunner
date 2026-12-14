@@ -27,8 +27,8 @@
  * component's re and im adjacent, one ldr q) and for any ld (re and im ld apart: ldr d + ld1 lane 1).
  *
  * Each row's arithmetic is pacops.c's, operation for operation (the order of the sums, the signs of zeros:
- * a times i is fneg + ext, exact). Steps 2-4: every row here but SOURCE and the kernels, which call their C
- * helpers (uirvm.c, uir_asm_source, uir_asm_kernel). v8-v15 (callee-saved) are not used. */
+ * a times i is fneg + ext, exact). Steps 2-4: every row here but SOURCE, which calls its C helper
+ * (uirvm.c, uir_asm_source); a kernel row calls the program's uir_stub (its kernels: C, runner.c). v8-v15 (callee-saved) are not used. */
 
 #ifdef __APPLE__
 #define SYM(x) _##x
@@ -46,6 +46,9 @@
 #define G_ROWS 24
 #define G_EDGES 40
 #define G_FACTORS 56
+#define G_SCALESET_FIRST 152
+#define G_SCALESET_SCALE 160
+#define G_INSTANCE 168
 #define G_LIST_FIRST 104
 #define G_LIST_FACTOR 112
 #define G_WEIGHTS 176
@@ -593,11 +596,21 @@ L\s\()_p_vector:          /* c vector: out_j = c_j ((factor x -i) / k.k) */
     STCP 27, x9, \c
     NEXT \s
 
-L\s\()_kernel:          /* KERNEL, KERNEL_DIRECT (and, as uirvm.c's chain, opcodes 19-30) */
-    mov x0, x21
-    mov x1, x22
-    mov x2, x19
-    bl SYM(uir_asm_kernel)
+L\s\()_kernel:          /* KERNEL, KERNEL_DIRECT (and, as uirvm.c's chain, opcodes 19-30): the program's
+                         * uir_stub(stub, g, a, w, scaleset) of binding instance T (run_kernel) */
+    ldr w9, [x19]
+    lsr w9, w9, #22
+    ldr x10, [x21, #G_INSTANCE]
+    add x10, x10, x9, lsl #3
+    ldp w0, w11, [x10]                  /* stub, scale set */
+    ldr x12, [x21, #G_SCALESET_FIRST]
+    ldr w12, [x12, x11, lsl #2]
+    ldr x13, [x21, #G_SCALESET_SCALE]
+    add x4, x13, x12, lsl #2
+    mov x1, x21
+    mov x2, x22
+    mov x3, x19
+    bl SYM(uir_stub)
     cbnz w0, Lreturn                    /* the kernel's status */
     NEXT \s
 
