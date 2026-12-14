@@ -188,19 +188,23 @@ def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[
     codes, splits, sdata = {}, {}, []
     flags, kbytes = [], 0
     if os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0" and isa == "neon":
-        # aarch64 (branch a64, AARCH64.md step 7): the f64 kernels inlined (inline_stub_a64_mixed), no splits yet
+        # aarch64 (branch a64, AARCH64.md step 7): the split kernels (compile_vm_split.inline_splits_a64; in the C
+        # too) where they inline, the other stubs' f64 kernels by halves (inline_stub_a64_mixed)
         from .compile_simd import SimdError, kernel_fragment
         from .compile_vm_split import application
-        for stub in prog.stubs:
+        if os.environ.get("PACRUNNER_UIR_MIXED_KERNELS", "split") == "split":
+            from .compile_vm_split import inline_splits_a64, stub_splits
+            splits, sdata = inline_splits_a64(prog, stub_splits(prog), folder)
+        for n, stub in enumerate(prog.stubs):
             k = stub.kernel
-            if k.name in codes:
+            if k.name in codes or n in splits:
                 continue
             try:
                 codes[k.name] = application({**kernel_fragment(k), "symjit_version": None})
             except (SimdError, KeyError):
                 continue
-        if codes:
-            text, kbytes, done = inline_stubs_a64(prog, codes, folder, mixed=True)
+        if codes or splits:
+            text, kbytes, done = inline_stubs_a64(prog, codes, folder, mixed=True, pre=splits, pre_data=sdata)
             if done:
                 (folder / "uir_stubs.inc").write_text(text)
                 flags = ["-DUIR_STUBS", f"-DUIR_STUBS_COUNT={len(prog.stubs)}", f"-DUIR_KSTACK_BYTES={kbytes}"]
@@ -785,7 +789,8 @@ def inline_stub_a64_mixed(s: int, stub, body: list[str], consts: Optional[str]) 
     return "\n".join(pre + text + loop + post), 2 * m + stack_bytes
 
 
-def inline_stubs_a64(prog: Lowered, codes: dict, folder, mixed: bool = False) -> tuple[str, int, set]:
+def inline_stubs_a64(prog: Lowered, codes: dict, folder, mixed: bool = False, pre: dict = None,
+                     pre_data: list = ()) -> tuple[str, int, set]:
     """uir_stubs.inc for uirvm_a64_packed.S: the stubs whose kernel (name -> its fragment application) symjit
     lists on this (AArch64) machine and that inline (inline_stub_a64); the rest run the C stub lane by lane"""
     from .compile_simd import jit_listings
@@ -802,8 +807,15 @@ def inline_stubs_a64(prog: Lowered, codes: dict, folder, mixed: bool = False) ->
         lines = [[l for l in ls if l] for ls in lines]
         consts = f"{dp}consts" if f"{dp}consts:" in lines[0] else None
         listings[name] = (lines[0], dict(zip(stubs, lines[1:])), consts)
+    pre = pre or {}
     for s, stub in enumerate(prog.stubs):
         name = stub.kernel.name
+        if s in pre:                           # a split stub (compile_vm_split.inline_split_a64)
+            parts.append(pre[s].asm)
+            table.append(f"    .long Lstub_{s} - Lstubs_table")
+            kbytes = max(kbytes, pre[s].nbytes)
+            done.add(s)
+            continue
         if name not in listings:
             table.append("    .long Lkernel_c - Lstubs_table")
             continue
@@ -822,7 +834,7 @@ def inline_stubs_a64(prog: Lowered, codes: dict, folder, mixed: bool = False) ->
             data += ["    .p2align 4"] + [l if l.endswith(":") else "    " + l for l in dlines]
     head = [f"/* the inlined kernel stubs ({len(done)} of {len(prog.stubs)}; codegen/compile_vm_packed.py; "
             "UIR_STUBS_COUNT: the build's -D) */"]
-    tail = ["    .p2align 2", "Lstubs_table:", *table, *data, ""]
+    tail = ["    .p2align 2", "Lstubs_table:", *table, *data, *pre_data, ""]
     return "\n".join(head + parts + tail), kbytes, done
 
 
