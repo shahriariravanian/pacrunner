@@ -45,13 +45,22 @@
 #define G_WEIGHTS 176
 #define G_RSCALES 200
 #define G_RFACTORS 208
+#define G_SCALES 48
+#define G_SCALESET_FIRST 152
+#define G_SCALESET_SCALE 160
+#define G_INSTANCE 168
 #define A_FORMS 0
 #define A_AMPLITUDES 8
 #define A_PLANES 16
 #define A_LD 24
 
 #define FORMS_P 192                     /* sp + FORMS_P: a->forms; the sum at sp .. sp + 191 */
-#define FRAME 208
+#ifndef UIR_KSTACK_BYTES
+#define UIR_KSTACK_BYTES 0              /* the inlined kernels' scratch (uir_stubs.inc; a multiple of 16) */
+#endif
+#define F_SAVE 208                      /* an inlined kernel's save of the VM's x19, x24 */
+#define F_KS 224                        /* its Mem block, then its stack */
+#define FRAME (F_KS + UIR_KSTACK_BYTES)
 
 /* ---- constants (one q register: re, im) ---- */
 
@@ -422,7 +431,10 @@ FUNC_BEGIN(uir_rows_packed)
     stp d10, d11, [sp, #112]
     stp d12, d13, [sp, #128]
     stp d14, d15, [sp, #144]
-    sub sp, sp, #FRAME
+    sub sp, sp, #(FRAME & 0xfff)
+.if (FRAME >> 12)
+    sub sp, sp, #(FRAME >> 12), lsl #12
+.endif
     mov x21, x0
     mov x22, x1
     mov x23, x2
@@ -452,12 +464,37 @@ Lsource:
     NEXT
 
 Lkernel:                /* KERNEL, KERNEL_DIRECT (and, as uirvm.c's chain, opcodes 19-30) */
+#ifdef UIR_STUBS
+    /* the row's stub (g->instance[2 T]) inlined (uir_stubs.inc, step 7): x9 = its scale set, x10 = g->scales */
+    ldr w9, [x19]
+    lsr w9, w9, #22                     /* T */
+    ldr x10, [x21, #G_INSTANCE]
+    add x10, x10, x9, lsl #3
+    ldp w11, w12, [x10]                 /* the stub, its scale set */
+    movz w13, #(UIR_STUBS_COUNT & 0xffff)
+    cmp w11, w13
+    b.hs Lkernel_c
+    ldr x13, [x21, #G_SCALESET_FIRST]
+    ldr w12, [x13, x12, lsl #2]
+    ldr x13, [x21, #G_SCALESET_SCALE]
+    add x9, x13, x12, lsl #2
+    ldr x10, [x21, #G_SCALES]
+    adr x13, Lstubs_table
+    ldrsw x12, [x13, x11, lsl #2]
+    add x13, x13, x12
+    br x13
+#endif
+Lkernel_c:
     mov x0, x21
     mov x1, x22
     mov x2, x19
     bl SYM(uir_asm_lanes_kernel)
     cbnz w0, Lreturn                    /* the kernel's status */
     NEXT
+
+#ifdef UIR_STUBS
+#include "uir_stubs.inc"
+#endif
 
 Lclear:                 /* N components of edge D: 0 */
     ldp w0, w1, [x19]
@@ -1068,7 +1105,10 @@ Lv_three_vector_full:   /* o_j = (l.r)(u_j - v_j) + ((l.(u + 2v)) r_j - (r.(2u +
 Lend:
     mov w0, #0
 Lreturn:
-    add sp, sp, #FRAME
+.if (FRAME >> 12)
+    add sp, sp, #(FRAME >> 12), lsl #12
+.endif
+    add sp, sp, #(FRAME & 0xfff)
     ldp d14, d15, [sp, #144]
     ldp d12, d13, [sp, #128]
     ldp d10, d11, [sp, #112]

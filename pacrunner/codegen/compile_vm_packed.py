@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Optional
 
 from ..uir.types import InputKind, Lowered
 from .common import ArenaIndex
@@ -186,7 +187,24 @@ def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[
     lanes = MIXED_LANES[isa]
     codes, splits, sdata = {}, {}, []
     flags, kbytes = [], 0
-    if os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0" and isa != "neon":   # aarch64: the f64 C stubs lane by lane
+    if os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0" and isa == "neon":
+        # aarch64 (branch a64, AARCH64.md step 7): the f64 kernels inlined (inline_stub_a64_mixed), no splits yet
+        from .compile_simd import SimdError, kernel_fragment
+        from .compile_vm_split import application
+        for stub in prog.stubs:
+            k = stub.kernel
+            if k.name in codes:
+                continue
+            try:
+                codes[k.name] = application({**kernel_fragment(k), "symjit_version": None})
+            except (SimdError, KeyError):
+                continue
+        if codes:
+            text, kbytes, done = inline_stubs_a64(prog, codes, folder, mixed=True)
+            if done:
+                (folder / "uir_stubs.inc").write_text(text)
+                flags = ["-DUIR_STUBS", f"-DUIR_STUBS_COUNT={len(prog.stubs)}", f"-DUIR_KSTACK_BYTES={kbytes}"]
+    if os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0" and isa != "neon":
         if os.environ.get("PACRUNNER_UIR_MIXED_KERNELS", "split") == "split":
             # the split kernels (compile_vm_split.py): only the stubs that inline are split, in the C too
             from .compile_vm_split import inline_splits, stub_splits
@@ -227,9 +245,30 @@ def add_packed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
     folder = Path(folder)
     lanes = LANES[isa]
     simd, objects, frame, seen, codes = {}, [], 0, set(), {}
+    if isa == "neon":   # aarch64 (branch a64, AARCH64.md step 7): no kernel objects; the kernels inlined, else C lane by lane
+        from .compile_simd import SimdError, kernel_fragment
+        from .compile_vm_split import application
+        for stub in prog.stubs:
+            k = stub.kernel
+            if k.name in codes or os.environ.get("PACRUNNER_UIR_INLINE", "1") == "0":
+                continue
+            try:
+                codes[k.name] = application({**kernel_fragment(k), "symjit_version": None})
+            except (SimdError, KeyError):
+                continue
+        flags, kbytes = [], 0
+        if codes:
+            text, kbytes, done = inline_stubs_a64(prog, codes, folder)
+            if done:
+                (folder / "uir_stubs.inc").write_text(text)
+                flags = ["-DUIR_STUBS", f"-DUIR_STUBS_COUNT={len(prog.stubs)}", f"-DUIR_KSTACK_BYTES={kbytes}"]
+        size = ArenaIndex.of(prog).size
+        (folder / "kernel.h").write_text(elf.header("pac_kernel", lanes, 4 * prog.legs, prog.output_count(),
+                                                    8 * size * lanes + kbytes + STACK_MARGIN, f"the UIR VM, {lanes} lanes"))
+        with open(folder / "runner.c", "a", encoding="utf-8") as f:
+            f.write(packed_c(prog, lanes, simd))
+        return [], flags
     for stub in prog.stubs:
-        if isa == "neon":   # aarch64 (branch a64, AARCH64.md): no kernel objects or inlining: the C stubs lane by lane
-            break
         k = stub.kernel
         if k.name in seen:
             continue
@@ -502,6 +541,289 @@ def inline_stub_mixed(s: int, stub, body: list[str], klanes: int) -> tuple[str, 
     post += ["    inc esi", "    cmp esi, 2", f"    jb .Lk{s}_half", "    jmp .Lnext", ""]
     body_text = ["    " + l if not l.endswith(":") else l for l in text]
     return "\n".join(pre + body_text + post), stack_base + len(stack) * vw
+
+
+# ---- AArch64 (branch a64, plans/uirvm-asm/AARCH64.md step 7): the kernels' bodies in uirvm_a64_packed.S ---------
+#
+# symjit's AArch64 SIMD kernel (indirect mode) keeps Mem i at [x19 + 16 i] (one float64x2 q register a slot), its
+# stack at x24 and its constants at x25 (the first constant's address); the body uses x9-x12 (scratch), x15 and
+# x30 (its local subroutines: bl/ret) besides (checked). Its application is the kernel's real fragment
+# (compile_simd.kernel_fragment: kernel_c's operations, fused ones as fma: the C stub's bits; symjit's own complex
+# Times rounds the other product on AArch64). The stub (entered from the VM's Lkernel: x9 = the row's scale set,
+# x10 = g->scales) saves the VM's x19 and x24 (frame F_SAVE), points x19 at a Mem block in the frame (F_KS): the
+# constant inputs (scales, the factor: ld1r columns) and the forms (copied) at their slots, the outputs after them;
+# a plane input (L, R or D) is rewritten to its arena address ([x14 L, x16 R, x13 D + 32 n + 16 im]: no copy), an
+# ldp/stp pair split where its slots part. x24 = the stack after the Mem block, x25 = the kernel's constants
+# (adr). After the body: x19, x24, x25 back, then each output pair into its component of D as uir_output_lanes
+# (KERNEL_DIRECT: the pair, else mul(pair, factor) as FCMLA's; SET: =, else old +), and on (NEXT).
+
+_A64_REG = _re.compile(r"\b([xw](\d+)|sp|xzr|wzr)\b")
+_A64_OK = {9, 10, 11, 12, 15, 19, 24, 25, 30}
+_A64_MEM = _re.compile(r"\[x19(?:, #(\d+))?\]")
+
+
+def inline_stub_a64(s: int, stub, body: list[str], consts: Optional[str]) -> tuple[str, int]:
+    """stub s's code for uirvm_a64_packed.S (see above) from its kernel's body (labels Lk<s>_*); consts: the
+    kernel's constants label (None: it has none); returns (the text, the scratch bytes it uses)"""
+    nin, nout = len(stub.inputs), 2 * len(stub.outputs)
+    plane_base = {InputKind.IN_L: "x14", InputKind.IN_R: "x16", InputKind.OUT: "x13"}
+    planes = {j: (plane_base[i.kind], 32 * i.n + 16 * int(i.im)) for j, i in enumerate(stub.inputs) if i.kind in plane_base}
+    mem_bytes = 16 * (nin + nout)
+    stack_top = 0
+
+    def where(slot):                           # (base, offset) of Mem slot
+        return planes.get(slot, ("x19", 16 * slot))
+
+    def rewrite(line):
+        nonlocal stack_top
+        op, _, operands = line.partition(" ")
+        operands = operands.strip()
+        regs = {m.group(0) for m in _A64_REG.finditer(operands)}
+        for r in regs - {"xzr", "wzr"}:
+            if r == "sp" or int(r[1:]) not in _A64_OK:
+                raise InlineError(f"the body uses another register: {line}")
+        if line.startswith(".") or ".insn" in line:
+            raise InlineError(f"a directive: {line}")
+        if "x24" in regs:                      # its stack: the area after the Mem block, as large as it reaches
+            imms = [int(x) for x in _re.findall(r"#(\d+)", operands)]
+            stack_top = max(stack_top, max(imms, default=0) + 64)
+        if "x25" in regs and consts is None:
+            raise InlineError("constants without a label")
+        if "x19" not in regs:
+            return [line]
+        m = _A64_MEM.search(operands)
+        if op in ("ldr", "str") and m and operands.startswith("q"):
+            off = int(m.group(1) or 0)
+            if off % 16:
+                raise InlineError(f"Mem offset {off}: {line}")
+            slot = off // 16
+            if op == "str" and slot < nin:
+                raise InlineError(f"the body writes its input {slot}: {line}")
+            base, o = where(slot)
+            return [f"{op} {operands[:m.start()]}[{base}, #{o}]{operands[m.end():]}"]
+        if op in ("ldp", "stp") and m and operands.startswith("q"):
+            off = int(m.group(1) or 0)
+            if off % 16 or m.end() != len(operands):
+                raise InlineError(f"Mem pair at {off}: {line}")
+            slot = off // 16
+            if op == "stp" and slot < nin:
+                raise InlineError(f"the body writes its input {slot}: {line}")
+            (b1, o1), (b2, o2) = where(slot), where(slot + 1)
+            r1, r2 = [x.strip() for x in operands[:m.start()].rstrip(", ").split(",")]
+            if b1 == b2 and o2 == o1 + 16 and o1 <= 1008:
+                return [f"{op} {r1}, {r2}, [{b1}, #{o1}]"]
+            single = "ldr" if op == "ldp" else "str"
+            return [f"{single} {r1}, [{b1}, #{o1}]", f"{single} {r2}, [{b2}, #{o2}]"]
+        if op == "add" and _re.fullmatch(r"x(9|1[0-2]), x19, #(\d+)", operands):
+            off = int(operands.rsplit("#", 1)[1])
+            if any(sl in planes for sl in (off // 16, off // 16 + 1)) or off % 16:
+                raise InlineError(f"a Mem address in a register: {line}")
+            return [line]
+        raise InlineError(f"x19 as: {line}")
+
+    text = []
+    for l in body:
+        text += [l] if l.endswith(":") else ["    " + x for x in rewrite(l)]
+    stack_bytes = (stack_top + 15) // 16 * 16
+    bases = {b for b, _ in planes.values()}
+    pre = [f"Lstub_{s}:                              /* {stub.kernel.name}: the inlined body */",
+           "    ldp w11, w12, [x19]                 /* the row: w0, w1 */",
+           "    stp x19, x24, [sp, #F_SAVE]"]
+    pre += ["    ubfx w13, w11, #9, #13", "    EDGE_PLANE 13, w13"]   # D: the outputs' destination (and OUT inputs)
+    if "x14" in bases:
+        pre += ["    and w14, w12, #0x1fff", "    EDGE_PLANE 14, w14"]
+    if "x16" in bases:
+        pre += ["    ubfx w16, w12, #13, #13", "    EDGE_PLANE 16, w16"]
+    pre += ["    add x19, sp, #F_KS"]
+    for j, i in enumerate(stub.inputs):
+        if j in planes:
+            continue
+        if i.kind == InputKind.SCALE:          # g->scales[2 scaleset[n]]
+            pre += [f"    ldr w15, [x9, #{4 * i.n}]", "    add x15, x10, x15, lsl #4"]
+        elif i.kind == InputKind.FACTOR:       # g->factors[2 X + im] (rfactors: the double build's factors)
+            pre += ["    lsr w15, w12, #26", "    add x15, x27, x15, lsl #4"]
+            if i.im:
+                pre += ["    add x15, x15, #8"]
+        elif i.kind in (InputKind.MOMENTUM_U, InputKind.MOMENTUM_V):   # the form of L (u) or R (v): component n
+            field = "and w15, w12, #0x1fff" if i.kind == InputKind.MOMENTUM_U else "ubfx w15, w12, #13, #13"
+            pre += [f"    {field}", "    ldr w15, [x26, w15, uxtw #2]", "    FORM_ADDR 15, 15",
+                    f"    ldr q0, [x15, #{16 * i.n}]", f"    str q0, [x19, #{16 * j}]"]
+            continue
+        else:
+            raise InlineError(f"input {i}")
+        pre += ["    ld1r {v0.2d}, [x15]", f"    str q0, [x19, #{16 * j}]"]
+    pre += [f"    add x24, x19, #{mem_bytes}"]
+    if consts is not None:
+        pre += [f"    adr x25, {consts}"]
+    post = ["    mov x25, #16", "    ldp x19, x24, [sp, #F_SAVE]",
+            "    ldr w11, [x19]", "    and w12, w11, #31", "    cmp w12, #12          /* KERNEL_DIRECT: the pairs as they are */",
+            f"    b.eq Lst{s}_store",
+            "    ldr w12, [x19, #4]", "    lsr w12, w12, #26", "    add x12, x27, x12, lsl #4",
+            "    ldr q6, [x12]                       /* the factor (re, im) */",
+            "    add x12, sp, #F_KS"]
+    for n in range(len(stub.outputs)):         # mul(pair, f) as FCMLA's: re = fma(-p.im, f.im, fma(p.re, f.re, 0)), ..
+        o = 16 * (nin + 2 * n)
+        post += [f"    ldp q0, q1, [x12, #{o}]" if o <= 1008 else f"    ldr q0, [x12, #{o}]\n    ldr q1, [x12, #{o + 16}]",
+                 "    movi v2.2d, #0", "    movi v3.2d, #0",
+                 "    fmla v2.2d, v0.2d, v6.d[0]", "    fmls v2.2d, v1.2d, v6.d[1]",
+                 "    fmla v3.2d, v0.2d, v6.d[1]", "    fmla v3.2d, v1.2d, v6.d[0]",
+                 f"    stp q2, q3, [x12, #{o}]" if o <= 1008 else f"    str q2, [x12, #{o}]\n    str q3, [x12, #{o + 16}]"]
+    post += [f"Lst{s}_store:", "    add x12, sp, #F_KS", f"    tbnz w11, #6, Lst{s}_set"]
+    for n, c in enumerate(stub.outputs):       # old + value
+        o = 16 * (nin + 2 * n)
+        post += [f"    ldr q0, [x12, #{o}]", f"    ldr q1, [x12, #{o + 16}]",
+                 f"    ldp q2, q3, [x13, #{32 * c}]" if 32 * c <= 1008 else f"    ldr q2, [x13, #{32 * c}]\n    ldr q3, [x13, #{32 * c + 16}]",
+                 "    fadd v2.2d, v2.2d, v0.2d", "    fadd v3.2d, v3.2d, v1.2d",
+                 f"    stp q2, q3, [x13, #{32 * c}]" if 32 * c <= 1008 else f"    str q2, [x13, #{32 * c}]\n    str q3, [x13, #{32 * c + 16}]"]
+    post += ["    NEXT", f"Lst{s}_set:"]
+    for n, c in enumerate(stub.outputs):
+        o = 16 * (nin + 2 * n)
+        post += [f"    ldr q0, [x12, #{o}]", f"    ldr q1, [x12, #{o + 16}]",
+                 f"    stp q0, q1, [x13, #{32 * c}]" if 32 * c <= 1008 else f"    str q0, [x13, #{32 * c}]\n    str q1, [x13, #{32 * c + 16}]"]
+    post += ["    NEXT", ""]
+    if mem_bytes + stack_bytes > 1 << 15:
+        raise InlineError("scratch too large")
+    return "\n".join(pre + text + post), mem_bytes + stack_bytes
+
+
+def _a64_check(body: list[str]) -> int:
+    """the body's registers checked (x9-x12, x15, x19, x24, x25, x30); returns the stack bytes it reaches"""
+    top = 0
+    for line in body:
+        if line.endswith(":"):
+            continue
+        op, _, operands = line.partition(" ")
+        if line.startswith(".") or ".insn" in line:
+            raise InlineError(f"a directive: {line}")
+        regs = {m.group(0) for m in _A64_REG.finditer(operands)} - {"xzr", "wzr"}
+        if any(r == "sp" or int(r[1:]) not in _A64_OK for r in regs):
+            raise InlineError(f"the body uses another register: {line}")
+        if "x24" in regs:
+            top = max(top, max((int(x) for x in _re.findall(r"#(\d+)", operands)), default=0) + 64)
+    return (top + 15) // 16 * 16
+
+
+def inline_stub_a64_mixed(s: int, stub, body: list[str], consts: Optional[str]) -> tuple[str, int]:
+    """the mixed packed VM's stub s (uirvm_a64_mixed.S, blocks of 4: float planes, double forms in two halves):
+    the f64 kernel's body (float64x2) run on each half in turn. Every input is copied, as uir_input reads it, into
+    a Mem block per half (F_KS, F_KS + M): a plane component (L, R or D) widened (fcvtl: the half's 2 floats), a
+    form component (the half's 2 doubles), a scale or the factor broadcast (double); x19 = the half's block (the
+    body's Mem as it is), x24 = the stack after the two, x25 = the kernel's constants. Then each output pair of both
+    halves as uir_output (KERNEL_DIRECT: the pair, else mul(pair, factor) unfused, in double; SET: =, else old +
+    value, in double), rounded into its float component (fcvtn, fcvtn2). Returns (the text, the scratch bytes)."""
+    nin, nout = len(stub.inputs), 2 * len(stub.outputs)
+    stack_bytes = _a64_check(body)
+    if consts is None and any("x25" in l for l in body):
+        raise InlineError("constants without a label")
+    m = 16 * (nin + nout)                      # a Mem block
+    if 2 * m > 4095 or 2 * m + stack_bytes > 1 << 15:
+        raise InlineError("scratch too large")
+    base = {InputKind.IN_L: "x14", InputKind.IN_R: "x16", InputKind.OUT: "x13"}
+    used = {base[i.kind] for i in stub.inputs if i.kind in base}
+    pre = [f"Lstub_{s}:                              /* {stub.kernel.name}: the inlined f64 body, a half at a time */",
+           "    ldp w11, w12, [x19]                 /* the row: w0, w1 */",
+           "    stp x19, x24, [sp, #F_SAVE]",
+           "    ubfx w13, w11, #9, #13", "    EDGE_PLANE 13, w13"]   # D: the outputs' destination (and OUT inputs)
+    if "x14" in used:
+        pre += ["    and w14, w12, #0x1fff", "    EDGE_PLANE 14, w14"]
+    if "x16" in used:
+        pre += ["    ubfx w16, w12, #13, #13", "    EDGE_PLANE 16, w16"]
+    pre += ["    add x19, sp, #F_KS"]
+    for j, i in enumerate(stub.inputs):
+        lo, hi = f"[x19, #{16 * j}]", f"[x19, #{m + 16 * j}]"
+        if i.kind in base:                     # the component's 4 floats: halves widened
+            pre += [f"    ldr q0, [{base[i.kind]}, #{32 * i.n + 16 * int(i.im)}]", "    fcvtl v1.2d, v0.2s",
+                    "    fcvtl2 v2.2d, v0.4s", f"    str q1, {lo}", f"    str q2, {hi}"]
+            continue
+        if i.kind in (InputKind.MOMENTUM_U, InputKind.MOMENTUM_V):   # the form of L (u) or R (v): component n's halves
+            field = "and w15, w12, #0x1fff" if i.kind == InputKind.MOMENTUM_U else "ubfx w15, w12, #13, #13"
+            pre += [f"    {field}", "    ldr w15, [x26, w15, uxtw #2]", "    FORM_ADDR 15, 15",
+                    f"    ldp q1, q2, [x15, #{32 * i.n}]", f"    str q1, {lo}", f"    str q2, {hi}"]
+            continue
+        if i.kind == InputKind.SCALE:          # g->scales[2 scaleset[n]]
+            pre += [f"    ldr w15, [x9, #{4 * i.n}]", "    add x15, x10, x15, lsl #4"]
+        elif i.kind == InputKind.FACTOR:       # g->factors[2 X + im] (double)
+            pre += ["    lsr w15, w12, #26", "    ldr x17, [x21, #G_FACTORS]", "    add x15, x17, x15, lsl #4"]
+            if i.im:
+                pre += ["    add x15, x15, #8"]
+        else:
+            raise InlineError(f"input {i}")
+        pre += ["    ld1r {v0.2d}, [x15]", f"    str q0, {lo}", f"    str q0, {hi}"]
+    pre += [f"    add x24, x19, #{2 * m}"]
+    if consts is not None:
+        pre += [f"    adr x25, {consts}"]
+    pre += [f"Lst{s}_half:"]
+    loop = [f"    add x19, x19, #{m}", "    cmp x19, x24", f"    b.lo Lst{s}_half"]
+    post = ["    mov x25, #16", "    ldp x19, x24, [sp, #F_SAVE]", "    add x12, sp, #F_KS",
+            "    ldr w11, [x19]", "    and w15, w11, #31", "    cmp w15, #12          /* KERNEL_DIRECT: the pairs as they are */",
+            f"    b.eq Lst{s}_store",
+            "    ldr w15, [x19, #4]", "    lsr w15, w15, #26", "    ldr x17, [x21, #G_FACTORS]", "    add x15, x17, x15, lsl #4",
+            "    ldr q6, [x15]                       /* the factor (re, im), double */"]
+    for n in range(len(stub.outputs)):         # mul(pair, f), unfused: re = p.re f.re - p.im f.im, im = p.re f.im + p.im f.re
+        for h in (0, 1):
+            o = h * m + 16 * (nin + 2 * n)
+            post += [f"    ldr q0, [x12, #{o}]", f"    ldr q1, [x12, #{o + 16}]",
+                     "    fmul v2.2d, v0.2d, v6.d[0]", "    fmul v4.2d, v1.2d, v6.d[1]", "    fsub v2.2d, v2.2d, v4.2d",
+                     "    fmul v3.2d, v0.2d, v6.d[1]", "    fmul v4.2d, v1.2d, v6.d[0]", "    fadd v3.2d, v3.2d, v4.2d",
+                     f"    str q2, [x12, #{o}]", f"    str q3, [x12, #{o + 16}]"]
+    post += [f"Lst{s}_store:", f"    tbnz w11, #6, Lst{s}_set"]
+    for n, c in enumerate(stub.outputs):       # old + value (double), rounded
+        for part in (0, 1):
+            o, d = 16 * (nin + 2 * n + part), f"[x13, #{32 * c + 16 * part}]"
+            post += [f"    ldr q0, {d}", "    fcvtl v1.2d, v0.2s", "    fcvtl2 v2.2d, v0.4s",
+                     f"    ldr q3, [x12, #{o}]", f"    ldr q4, [x12, #{m + o}]",
+                     "    fadd v1.2d, v1.2d, v3.2d", "    fadd v2.2d, v2.2d, v4.2d",
+                     "    fcvtn v0.2s, v1.2d", "    fcvtn2 v0.4s, v2.2d", f"    str q0, {d}"]
+    post += ["    NEXT", f"Lst{s}_set:"]
+    for n, c in enumerate(stub.outputs):       # value, rounded
+        for part in (0, 1):
+            o, d = 16 * (nin + 2 * n + part), f"[x13, #{32 * c + 16 * part}]"
+            post += [f"    ldr q1, [x12, #{o}]", f"    ldr q2, [x12, #{m + o}]",
+                     "    fcvtn v0.2s, v1.2d", "    fcvtn2 v0.4s, v2.2d", f"    str q0, {d}"]
+    post += ["    NEXT", ""]
+    text = [l if l.endswith(":") else "    " + l for l in body]
+    return "\n".join(pre + text + loop + post), 2 * m + stack_bytes
+
+
+def inline_stubs_a64(prog: Lowered, codes: dict, folder, mixed: bool = False) -> tuple[str, int, set]:
+    """uir_stubs.inc for uirvm_a64_packed.S: the stubs whose kernel (name -> its fragment application) symjit
+    lists on this (AArch64) machine and that inline (inline_stub_a64); the rest run the C stub lane by lane"""
+    from .compile_simd import jit_listings
+    parts, data, table, kbytes, done, listings = [], [], [], 0, set(), {}
+    for n, (name, app) in enumerate(codes.items()):
+        stubs = [s for s, stub in enumerate(prog.stubs) if stub.kernel.name == name]
+        dp = f"Lkd{n}_"
+        whats = [f"asm-simd;code=0;comments=0;data_prefix={dp}"]
+        whats += [f"asm-simd;body;data=0;exact=0;comments=0;code_prefix=Lk{s}_;data_prefix={dp}" for s in stubs]
+        texts = jit_listings(app, "neon", folder, whats)
+        if texts is None:
+            continue
+        lines = [[l.split("//")[0].strip() for l in t.splitlines()] for t in texts]
+        lines = [[l for l in ls if l] for ls in lines]
+        consts = f"{dp}consts" if f"{dp}consts:" in lines[0] else None
+        listings[name] = (lines[0], dict(zip(stubs, lines[1:])), consts)
+    for s, stub in enumerate(prog.stubs):
+        name = stub.kernel.name
+        if name not in listings:
+            table.append("    .long Lkernel_c - Lstubs_table")
+            continue
+        try:
+            text, nbytes = (inline_stub_a64_mixed if mixed else inline_stub_a64)(s, stub, listings[name][1][s],
+                                                                                listings[name][2])
+        except InlineError:
+            table.append("    .long Lkernel_c - Lstubs_table")
+            continue
+        parts.append(text)
+        table.append(f"    .long Lstub_{s} - Lstubs_table")
+        kbytes = max(kbytes, nbytes)
+        done.add(s)
+    for name, (dlines, _, _) in listings.items():
+        if any(prog.stubs[s].kernel.name == name for s in done):
+            data += ["    .p2align 4"] + [l if l.endswith(":") else "    " + l for l in dlines]
+    head = [f"/* the inlined kernel stubs ({len(done)} of {len(prog.stubs)}; codegen/compile_vm_packed.py; "
+            "UIR_STUBS_COUNT: the build's -D) */"]
+    tail = ["    .p2align 2", "Lstubs_table:", *table, *data, ""]
+    return "\n".join(head + parts + tail), kbytes, done
 
 
 def inline_stubs(prog: Lowered, codes: dict, isa: str, lanes: int, folder, mixed: bool = False, pre: dict = None,

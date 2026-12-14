@@ -495,7 +495,7 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
             objects, inline = add_packed_mixed(dir, l, mode)
             sources += objects
             if os.environ.get("PACRUNNER_UIR_MIXED_C", "") != "1":
-                # aarch64 (neon, branch a64): c/uirvm_a64_mixed.S, blocks of 4 events, the kernels' f64 C lane by lane
+                # aarch64 (neon, branch a64): c/uirvm_a64_mixed.S, blocks of 4 events, the f64 kernels inlined by halves
                 vm = "uirvm_a64_mixed.S" if mode == "neon" else "uirvm_x64_mixed.S"
                 shutil.copyfile(C_DIR / vm, dir / vm)
                 sources.append(dir / vm)
@@ -511,7 +511,8 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
             # EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md): the interpreter's uir_rows in AArch64
             # assembly (c/uirvm_a64.S), the complex product as FCMLA's (PAC_FCMLA; the C interpreter's
             # reference: PACRUNNER_UIR_FCMLA=1); neon: blocks of 2 events (c/uirvm_a64_packed.S, float64x2)
-            # through umami_pac.c's PAC_SIMD path, the kernels C lane by lane
+            # through umami_pac.c's PAC_SIMD path, the kernels inlined from symjit's listings (the C stubs' bits;
+            # else C lane by lane)
             shutil.copyfile(C_DIR / "uirvm_a64.S", dir / "uirvm_a64.S")
             sources.append(dir / "uirvm_a64.S")
             asm = ["-DUIR_ASM", "-DPAC_FCMLA"]
@@ -519,8 +520,9 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
                 from .codegen.compile_vm_packed import LANES, add_packed
                 shutil.copyfile(C_DIR / "uirvm_a64_packed.S", dir / "uirvm_a64_packed.S")
                 sources.append(dir / "uirvm_a64_packed.S")
-                objects, _ = add_packed(dir, l, mode)        # kernel.h and runner.c's packed part
+                objects, inline = add_packed(dir, l, mode)   # kernel.h, runner.c's packed part, uir_stubs.inc
                 sources += objects
+                asm += inline                                # the kernels inlined (step 7; PACRUNNER_UIR_INLINE=0: none)
                 asm += [f"-DPAC_UIR_PACKED={LANES[mode]}", "-DPAC_SIMD", "-DPAC_SIMD_ISA_NEON=1",
                         '-DPAC_SIMD_DEVICE="cpu-vm-neon"', '-DPAC_SIMD_NEEDS="NEON"', "-pthread"]
                 if os.environ.get("PACRUNNER_UIR_FUSED", "") == "1":
