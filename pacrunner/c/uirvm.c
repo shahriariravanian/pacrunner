@@ -343,10 +343,9 @@ PAC_FN static int uir_straight_rows(const uir_program *g, const uir_arena *a, do
 
 #if defined(UIR_ASM) && defined(__aarch64__)
 /* EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md): uir_rows in AArch64 assembly (uirvm_a64.S, Linux and
- * macOS). Step 1: the row loop and its dispatch through a branch table, the program's pointers in callee-saved
- * registers; every opcode calls its helper below (the row's C code with its shape constant). Built with
- * PAC_FCMLA (pacops.h: the complex product as FCMLA's, which the rows in assembly will use). The helpers are
- * hidden: global for the assembly, not exported from a library. */
+ * macOS): the row loop, its dispatch through a branch table, and every row but SOURCE and the kernels, which
+ * call the helpers below (hidden: global for the assembly, not exported from a library). Built with PAC_FCMLA
+ * (pacops.h: the complex product as FCMLA's, the assembly's; the C reference of the same bits). */
 #if defined(__CUDACC__) || defined(PAC_MIXED) || defined(PAC_UIR_PACKED) || !defined(PAC_FCMLA)
 #error "UIR_ASM on aarch64: the scalar double build's, with PAC_FCMLA"
 #endif
@@ -355,40 +354,16 @@ PAC_FN static int uir_straight_rows(const uir_program *g, const uir_arena *a, do
 _Static_assert(offsetof(uir_program, rows) == 24 && offsetof(uir_program, edges) == 40 &&
                offsetof(uir_program, factors) == 56 && offsetof(uir_program, list_first) == 104 &&
                offsetof(uir_program, list_factor) == 112 && offsetof(uir_program, weights) == 176 &&
-               offsetof(uir_program, rfactors) == 208, "uir_program: uirvm_a64.S's G_*");
-_Static_assert(offsetof(uir_arena, amplitudes) == 8 && offsetof(uir_arena, planes) == 16 &&
+               offsetof(uir_program, rscales) == 200 && offsetof(uir_program, rfactors) == 208,
+               "uir_program: uirvm_a64.S's G_*");
+_Static_assert(offsetof(uir_arena, forms) == 0 && offsetof(uir_arena, amplitudes) == 8 && offsetof(uir_arena, planes) == 16 &&
                offsetof(uir_arena, ld) == 24 && offsetof(uir_arena, i) == 32, "uir_arena: uirvm_a64.S's A_*");
 _Static_assert(sizeof(pac_real) == 8 && sizeof(pac_amp) == 8, "uirvm_a64.S: double planes and amplitudes");
 _Static_assert(sizeof(acc_cplx) == 16, "the vertex runs' sum: 6 x 16 bytes on uirvm_a64.S's stack");
 
 #define UIR_ASM_FN __attribute__((visibility("hidden"), noinline, used))
-#define UIR_ASM_ROW(name, body) \
-    UIR_ASM_FN void uir_asm_##name(const uir_program *g, const uir_arena *a, const uint32_t *w) { body; }
-#define UIR_ASM_VERTEX(name, op, nl, nr, n) \
-    UIR_ASM_FN void uir_asm_##name(const uir_program *g, const uir_arena *a, const uint32_t *w, acc_cplx *acc) \
-    { vertex_row(g, a, w, acc, op, nl, nr, n); }
-
-UIR_ASM_VERTEX(vertex_weyl_vector_a, UIR_V_WEYL_VECTOR_A, 2, 4, 2)
-UIR_ASM_VERTEX(vertex_weyl_vector_b, UIR_V_WEYL_VECTOR_B, 2, 4, 2)
-UIR_ASM_VERTEX(vertex_tensor_vector, UIR_V_TENSOR_VECTOR, 6, 4, 4)
-UIR_ASM_VERTEX(vertex_vector_wedge, UIR_V_VECTOR_WEDGE, 4, 4, 6)
-UIR_ASM_VERTEX(vertex_three_vector, UIR_V_THREE_VECTOR, 4, 4, 4)
-UIR_ASM_VERTEX(vertex_three_vector_full, UIR_V_THREE_VECTOR_FULL, 4, 4, 4)
-UIR_ASM_ROW(propagator_weyl_a, propagator_row(g, a, w, PROPAGATOR_WEYL_A, 2))
-UIR_ASM_ROW(propagator_weyl_b, propagator_row(g, a, w, PROPAGATOR_WEYL_B, 2))
-UIR_ASM_ROW(propagator_vector, propagator_row(g, a, w, PROPAGATOR_VECTOR, 4))
-UIR_ASM_ROW(closure, run_closure(g, a, w))
-UIR_ASM_ROW(scale, run_scale(g, a, w))
-UIR_ASM_ROW(clear, run_clear(g, a, w))
-UIR_ASM_ROW(source, run_source(g, a, w))
-UIR_ASM_ROW(clear_amplitude, (void)g; *amplitude_re(a, UIR_D(w)) = 0.0; *amplitude_im(a, UIR_D(w)) = 0.0)
-UIR_ASM_ROW(copy, run_copy(g, a, w, 0))
-UIR_ASM_ROW(scatter, run_copy(g, a, w, 1))
+UIR_ASM_FN void uir_asm_source(const uir_program *g, const uir_arena *a, const uint32_t *w) { run_source(g, a, w); }
 UIR_ASM_FN int uir_asm_kernel(const uir_program *g, const uir_arena *a, const uint32_t *w) { return run_kernel(g, a, w); }
-UIR_ASM_FN void uir_asm_reduce(const uir_program *g, const uir_arena *a, const uint32_t *w, double *out)
-{
-    run_reduce(g, a, w, out);
-}
 
 __attribute__((visibility("hidden"))) int uir_rows_asm(const uir_program *g, const uir_arena *a, double *out);
 #elif defined(UIR_ASM)
