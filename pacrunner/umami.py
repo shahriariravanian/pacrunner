@@ -495,12 +495,15 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
             objects, inline = add_packed_mixed(dir, l, mode)
             sources += objects
             if os.environ.get("PACRUNNER_UIR_MIXED_C", "") != "1":
-                shutil.copyfile(C_DIR / "uirvm_x64_mixed.S", dir / "uirvm_x64_mixed.S")
-                sources.append(dir / "uirvm_x64_mixed.S")
+                # aarch64 (neon, branch a64): c/uirvm_a64_mixed.S, blocks of 4 events, the kernels' f64 C lane by lane
+                vm = "uirvm_a64_mixed.S" if mode == "neon" else "uirvm_x64_mixed.S"
+                shutil.copyfile(C_DIR / vm, dir / vm)
+                sources.append(dir / vm)
                 inline = [*inline, "-DUIR_ASM"]
+            needs = {"avx512": "AVX-512 F and DQ", "avx2": "AVX2 and FMA", "neon": "NEON"}[mode]
             asm = [*inline, "-DPAC_MIXED", "-DPAC_MIXED_CPU", f"-DPAC_UIR_PACKED={MIXED_LANES[mode]}", "-DPAC_SIMD",
                    f"-DPAC_SIMD_ISA_{mode.upper()}=1", f'-DPAC_SIMD_DEVICE="cpu-vm-{mode}-mixed"',
-                   f'-DPAC_SIMD_NEEDS="{"AVX-512 F and DQ" if mode == "avx512" else "AVX2 and FMA"}"', "-pthread",
+                   f'-DPAC_SIMD_NEEDS="{needs}"', "-pthread",
                    # runner.c's run() (the goldens' scalar entry, unused here) puts its double arena's planes into
                    # the float pointer: an error from gcc 14 on
                    "-Wno-incompatible-pointer-types"]
