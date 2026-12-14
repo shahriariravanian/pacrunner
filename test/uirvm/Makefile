@@ -15,9 +15,23 @@ MIXED ?=
 ifeq ($(MIXED),1)
 PACFLAGS += -DPAC_MIXED -DPAC_MIXED_CPU
 endif
+# ARCH: this machine's (uname -m) unless given (a cross build: make ARCH=aarch64 CC=aarch64-linux-gnu-gcc)
+ARCH ?= $(shell uname -m)
+AARCH64 = $(filter aarch64 arm64,$(ARCH))
+# FCMLA=1: the complex product as AArch64's FCMLA computes it (PAC_FCMLA, pacops.h): the C reference of the
+# aarch64 assembly VM (branch a64, plans/uirvm-asm/AARCH64.md), which ASM=1 on aarch64 builds with it
+FCMLA ?=
 ifeq ($(ASM),1)
 PACFLAGS += -DUIR_ASM
+ifneq ($(AARCH64),)
+FCMLA = 1
+ASM_OBJ = uirvm_a64.o
+else
 ASM_OBJ = uirvm_x64.o
+endif
+endif
+ifeq ($(FCMLA),1)
+PACFLAGS += -DPAC_FCMLA
 endif
 # the packed VM (experimental): ASM=avx2 (4 lanes) or avx512 (8), uirvm_x64_packed.S beside uirvm_x64.s;
 # PACKED=4 or 8 alone: the same lanes' path in C (uir_run_lanes on each lane: the reference for --lanes)
@@ -64,6 +78,13 @@ uirvm_test.o: uirvm_test.c tb.h $(UIRVM_DIR)/uirvm.h $(UIRVM_DIR)/pacops.h
 uirvm_x64.o: $(UIRVM_DIR)/uirvm_x64.s
 	$(CC) -c -o $@ $<
 
+uirvm_a64.o: $(UIRVM_DIR)/uirvm_a64.S
+	$(CC) -c -o $@ $<
+
+# aarch64: PAC_FCMLA's product against fcmla (where the CPU has FCMA) and the fallback without it
+fcmla_probe: fcmla_probe.c $(UIRVM_DIR)/pacops.h
+	$(CC) $(CFLAGS) $(PACFLAGS) $(if $(filter aarch64,$(ARCH)),-march=armv8.3-a) -o $@ fcmla_probe.c -lm
+
 uirvm_x64_packed.o: $(UIRVM_DIR)/uirvm_x64_packed.S
 	$(CC) -DLANES=$(PACKED) -c -o $@ $<
 
@@ -80,6 +101,6 @@ bench: uirvm_test
 	./uirvm_test --bench
 
 clean:
-	rm -f *.o uirvm_test
+	rm -f *.o uirvm_test fcmla_probe
 
 .PHONY: all test bench clean

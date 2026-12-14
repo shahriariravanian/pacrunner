@@ -341,7 +341,51 @@ PAC_FN static UIR_INLINE void run_reduce(const uir_program *g, const uir_arena *
 PAC_FN static int uir_straight_rows(const uir_program *g, const uir_arena *a, double *out);
 #endif
 
-#ifdef UIR_ASM
+#if defined(UIR_ASM) && defined(__aarch64__)
+/* EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md): uir_rows in AArch64 assembly (uirvm_a64.S, Linux and
+ * macOS). Step 1: the row loop and its dispatch through a branch table, the program's pointers in callee-saved
+ * registers; every opcode calls its helper below (the row's C code with its shape constant). Built with
+ * PAC_FCMLA (pacops.h: the complex product as FCMLA's, which the rows in assembly will use). The helpers are
+ * hidden: global for the assembly, not exported from a library. */
+#if defined(__CUDACC__) || defined(PAC_MIXED) || defined(PAC_UIR_PACKED) || !defined(PAC_FCMLA)
+#error "UIR_ASM on aarch64: the scalar double build's, with PAC_FCMLA"
+#endif
+#include <stddef.h>
+/* the layout the assembly reads (uirvm_a64.S) */
+_Static_assert(offsetof(uir_program, rows) == 24, "uir_program.rows: uirvm_a64.S");
+_Static_assert(sizeof(acc_cplx) == 16, "the vertex runs' sum: 6 x 16 bytes on uirvm_a64.S's stack");
+
+#define UIR_ASM_FN __attribute__((visibility("hidden"), noinline, used))
+#define UIR_ASM_ROW(name, body) \
+    UIR_ASM_FN void uir_asm_##name(const uir_program *g, const uir_arena *a, const uint32_t *w) { body; }
+#define UIR_ASM_VERTEX(name, op, nl, nr, n) \
+    UIR_ASM_FN void uir_asm_##name(const uir_program *g, const uir_arena *a, const uint32_t *w, acc_cplx *acc) \
+    { vertex_row(g, a, w, acc, op, nl, nr, n); }
+
+UIR_ASM_VERTEX(vertex_weyl_vector_a, UIR_V_WEYL_VECTOR_A, 2, 4, 2)
+UIR_ASM_VERTEX(vertex_weyl_vector_b, UIR_V_WEYL_VECTOR_B, 2, 4, 2)
+UIR_ASM_VERTEX(vertex_tensor_vector, UIR_V_TENSOR_VECTOR, 6, 4, 4)
+UIR_ASM_VERTEX(vertex_vector_wedge, UIR_V_VECTOR_WEDGE, 4, 4, 6)
+UIR_ASM_VERTEX(vertex_three_vector, UIR_V_THREE_VECTOR, 4, 4, 4)
+UIR_ASM_VERTEX(vertex_three_vector_full, UIR_V_THREE_VECTOR_FULL, 4, 4, 4)
+UIR_ASM_ROW(propagator_weyl_a, propagator_row(g, a, w, PROPAGATOR_WEYL_A, 2))
+UIR_ASM_ROW(propagator_weyl_b, propagator_row(g, a, w, PROPAGATOR_WEYL_B, 2))
+UIR_ASM_ROW(propagator_vector, propagator_row(g, a, w, PROPAGATOR_VECTOR, 4))
+UIR_ASM_ROW(closure, run_closure(g, a, w))
+UIR_ASM_ROW(scale, run_scale(g, a, w))
+UIR_ASM_ROW(clear, run_clear(g, a, w))
+UIR_ASM_ROW(source, run_source(g, a, w))
+UIR_ASM_ROW(clear_amplitude, (void)g; *amplitude_re(a, UIR_D(w)) = 0.0; *amplitude_im(a, UIR_D(w)) = 0.0)
+UIR_ASM_ROW(copy, run_copy(g, a, w, 0))
+UIR_ASM_ROW(scatter, run_copy(g, a, w, 1))
+UIR_ASM_FN int uir_asm_kernel(const uir_program *g, const uir_arena *a, const uint32_t *w) { return run_kernel(g, a, w); }
+UIR_ASM_FN void uir_asm_reduce(const uir_program *g, const uir_arena *a, const uint32_t *w, double *out)
+{
+    run_reduce(g, a, w, out);
+}
+
+__attribute__((visibility("hidden"))) int uir_rows_asm(const uir_program *g, const uir_arena *a, double *out);
+#elif defined(UIR_ASM)
 /* EXPERIMENTAL (branch asm): uir_rows in x86-64 assembly (uirvm_x64.s, assembled and linked beside
  * runner.c; AVX2 + FMA): the row loop, its dispatch on the opcode through a branch table, the program's
  * and the arena's pointers in registers, and every row but SOURCE and the kernels, which call the helpers

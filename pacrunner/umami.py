@@ -42,6 +42,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -503,6 +504,13 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
                    # runner.c's run() (the goldens' scalar entry, unused here) puts its double arena's planes into
                    # the float pointer: an error from gcc 14 on
                    "-Wno-incompatible-pointer-types"]
+        elif mode == "1" and platform.machine().lower() in ("aarch64", "arm64"):
+            # EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md): the interpreter's uir_rows in AArch64
+            # assembly (c/uirvm_a64.S), the complex product as FCMLA's (PAC_FCMLA; the C interpreter's
+            # reference: PACRUNNER_UIR_FCMLA=1)
+            shutil.copyfile(C_DIR / "uirvm_a64.S", dir / "uirvm_a64.S")
+            sources.append(dir / "uirvm_a64.S")
+            asm = ["-DUIR_ASM", "-DPAC_FCMLA"]
         elif mode in ("1", "avx2", "avx512"):
             # EXPERIMENTAL (branch asm): the interpreter's uir_rows in x86-64 assembly (c/uirvm_x64.s); avx2,
             # avx512: blocks of 4 or 8 events through umami_pac.c's PAC_SIMD path (plans/uirvm-asm/PACKED.md)
@@ -519,6 +527,8 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
                 needs = "AVX-512 F and DQ" if mode == "avx512" else "AVX2 and FMA"
                 asm += [f"-DPAC_UIR_PACKED={LANES[mode]}", "-DPAC_SIMD", f"-DPAC_SIMD_ISA_{mode.upper()}=1",
                         f'-DPAC_SIMD_DEVICE="cpu-vm-{mode}"', f'-DPAC_SIMD_NEEDS="{needs}"', "-pthread"]
+        elif interpreter and os.environ.get("PACRUNNER_UIR_FCMLA", "") == "1":
+            asm = ["-DPAC_FCMLA"]   # EXPERIMENTAL (branch a64): the C interpreter as the aarch64 assembly VM computes
         _run([*cc, *cflags, "-std=c99", _contract(fastmath), "-fPIC", "-fvisibility=hidden", *asm, "-shared", "-o", so,
               *sources, "-lm"])
     return str(so)
