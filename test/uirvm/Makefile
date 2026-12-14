@@ -35,6 +35,20 @@ PACFLAGS += -DPAC_FCMLA
 endif
 # the packed VM (experimental): ASM=avx2 (4 lanes) or avx512 (8), uirvm_x64_packed.S beside uirvm_x64.s;
 # PACKED=4 or 8 alone: the same lanes' path in C (uir_run_lanes on each lane: the reference for --lanes)
+# aarch64 (branch a64, AARCH64.md): ASM=neon the packed VM (uirvm_a64_packed.S, 2 lanes, with PAC_FCMLA; its
+# reference: PACKED=2 FCMLA=1), MIXED=1 ASM=neon the mixed packed VM (uirvm_a64_mixed.S, 4 lanes; PACKED=4 MIXED=1)
+ifeq ($(ASM),neon)
+ifeq ($(MIXED),1)
+PACKED = 4
+ASM_OBJ = uirvm_a64_mixed.o
+else
+PACKED = 2
+FCMLA = 1
+PACFLAGS += -DPAC_FCMLA
+ASM_OBJ = uirvm_a64.o uirvm_a64_packed.o
+endif
+PACFLAGS += -DUIR_ASM
+endif
 ifeq ($(MIXED),1)
 # MIXED=1 ASM=avx2|avx512: the mixed packed VM (uirvm_x64_mixed.S), blocks of 8 or 16 points; PACKED=8|16 alone
 # its reference in C
@@ -84,6 +98,12 @@ uirvm_a64.o: $(UIRVM_DIR)/uirvm_a64.S
 # aarch64: PAC_FCMLA's product against fcmla (where the CPU has FCMA) and the fallback without it
 fcmla_probe: fcmla_probe.c $(UIRVM_DIR)/pacops.h
 	$(CC) $(CFLAGS) $(PACFLAGS) $(if $(filter aarch64,$(ARCH)),-march=armv8.3-a) -o $@ fcmla_probe.c -lm
+
+uirvm_a64_packed.o: $(UIRVM_DIR)/uirvm_a64_packed.S
+	$(CC) -c -o $@ $<
+
+uirvm_a64_mixed.o: $(UIRVM_DIR)/uirvm_a64_mixed.S
+	$(CC) -c -o $@ $<
 
 uirvm_x64_packed.o: $(UIRVM_DIR)/uirvm_x64_packed.S
 	$(CC) -DLANES=$(PACKED) -c -o $@ $<

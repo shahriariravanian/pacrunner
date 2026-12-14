@@ -24,8 +24,8 @@ from pathlib import Path
 from ..uir.types import InputKind, Lowered
 from .common import ArenaIndex
 
-LANES = {"avx2": 4, "avx512": 8}
-MIXED_LANES = {"avx2": 8, "avx512": 16}   # the mixed VM's blocks: f32 planes, twice the f64 lanes (SPLIT.md)
+LANES = {"avx2": 4, "avx512": 8, "neon": 2}
+MIXED_LANES = {"avx2": 8, "avx512": 16, "neon": 4}   # the mixed VM's blocks: f32 planes, twice the f64 lanes (SPLIT.md)
 STACK_MARGIN = 65536
 
 
@@ -186,7 +186,7 @@ def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[
     lanes = MIXED_LANES[isa]
     codes, splits, sdata = {}, {}, []
     flags, kbytes = [], 0
-    if os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0":
+    if os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0" and isa != "neon":   # aarch64: the f64 C stubs lane by lane
         if os.environ.get("PACRUNNER_UIR_MIXED_KERNELS", "split") == "split":
             # the split kernels (compile_vm_split.py): only the stubs that inline are split, in the C too
             from .compile_vm_split import inline_splits, stub_splits
@@ -228,6 +228,8 @@ def add_packed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
     lanes = LANES[isa]
     simd, objects, frame, seen, codes = {}, [], 0, set(), {}
     for stub in prog.stubs:
+        if isa == "neon":   # aarch64 (branch a64, AARCH64.md): no kernel objects or inlining: the C stubs lane by lane
+            break
         k = stub.kernel
         if k.name in seen:
             continue

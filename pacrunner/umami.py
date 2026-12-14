@@ -504,13 +504,22 @@ def build_umami_library(dir, lib: UmamiLibrary, l: Lowered, provider: dict, expo
                    # runner.c's run() (the goldens' scalar entry, unused here) puts its double arena's planes into
                    # the float pointer: an error from gcc 14 on
                    "-Wno-incompatible-pointer-types"]
-        elif mode == "1" and platform.machine().lower() in ("aarch64", "arm64"):
+        elif mode in ("1", "neon") and platform.machine().lower() in ("aarch64", "arm64"):
             # EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md): the interpreter's uir_rows in AArch64
             # assembly (c/uirvm_a64.S), the complex product as FCMLA's (PAC_FCMLA; the C interpreter's
-            # reference: PACRUNNER_UIR_FCMLA=1)
+            # reference: PACRUNNER_UIR_FCMLA=1); neon: blocks of 2 events (c/uirvm_a64_packed.S, float64x2)
+            # through umami_pac.c's PAC_SIMD path, the kernels C lane by lane
             shutil.copyfile(C_DIR / "uirvm_a64.S", dir / "uirvm_a64.S")
             sources.append(dir / "uirvm_a64.S")
             asm = ["-DUIR_ASM", "-DPAC_FCMLA"]
+            if mode == "neon":
+                from .codegen.compile_vm_packed import LANES, add_packed
+                shutil.copyfile(C_DIR / "uirvm_a64_packed.S", dir / "uirvm_a64_packed.S")
+                sources.append(dir / "uirvm_a64_packed.S")
+                objects, _ = add_packed(dir, l, mode)        # kernel.h and runner.c's packed part
+                sources += objects
+                asm += [f"-DPAC_UIR_PACKED={LANES[mode]}", "-DPAC_SIMD", "-DPAC_SIMD_ISA_NEON=1",
+                        '-DPAC_SIMD_DEVICE="cpu-vm-neon"', '-DPAC_SIMD_NEEDS="NEON"', "-pthread"]
         elif mode in ("1", "avx2", "avx512"):
             # EXPERIMENTAL (branch asm): the interpreter's uir_rows in x86-64 assembly (c/uirvm_x64.s); avx2,
             # avx512: blocks of 4 or 8 events through umami_pac.c's PAC_SIMD path (plans/uirvm-asm/PACKED.md)
