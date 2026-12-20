@@ -44,7 +44,7 @@ export PYTHONPATH=${SYMJIT:+$SYMJIT:}$PAC
   command -v nvidia-smi > /dev/null && nvidia-smi --query-gpu=name,driver_version --format=csv,noheader || true
   command -v nvcc > /dev/null && nvcc --version | tail -1 || true
   echo "MadGraph7 $(git -C "$MG7" log -1 --format=%h 2>/dev/null || echo '(not a git checkout)')"; echo "pacrunner $COMMIT"
-  echo "symjit $("$PY" -c 'from importlib.metadata import version; print(version("symjit"))' 2>/dev/null)" \
+  echo "symjit $("$PY" -c 'from symjit import engine; print(engine.lib.info().decode())' 2>/dev/null)" \
        "$( [ -n "$SYMJIT" ] && git -C "$SYMJIT" log -1 --format=%h 2>/dev/null || true)"
 } > "$L/machine.txt" 2>&1   # no host name, user, or paths: machine.txt and the summary are meant to be shared
 "$PY" "$HERE/bench.py" --suite "$SUITE" --bench "$BENCH" --logs "$L" --runpy "$RUNPY" --python "$PY" --pacrunner "$PAC" \
