@@ -254,7 +254,7 @@ class Artifact:
         fastmath: the C compiled with -ffp-contract=fast (umami_libraries): faster, not the same bits."""
         from .kernels import require_symjit, symjit_fingerprint
         from .umami import umami_libraries
-        require_symjit()   # symjit >= 2.29, before the export
+        require_symjit()   # symjit >= 2.30, before the export
         _env.c_sources()   # and the C sources
         device, precision = _env.compile_target(device, precision)
         from ._libraries import Provider

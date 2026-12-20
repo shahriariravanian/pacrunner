@@ -1,4 +1,4 @@
-"""A symjit kernel's MIR from symjit's application JSON (symjit ≥ 2.29, format "symjit-application"
+"""A symjit kernel's MIR from symjit's application JSON (symjit ≥ 2.30, format "symjit-application"
 v1 or v2; symjit's rust/mir/json.rs): `read_mir(sjb bytes)` calls `symjit.mir_json(bytes, "json-complex")`, which reads
 the saved application without compiling it and writes its MIR of real operations (a complex model's
 complexified, LoadComplex/SaveComplex and ComplexBi kept). This replaces pac-julia's sjb.jl and
@@ -301,7 +301,7 @@ def parse_mir(text: Union[str, bytes, dict]) -> Mir:
                symjit_version=str(d["symjit_version"]))
 
 
-SYMJIT_REQUIRED = (2, 29, 0)
+SYMJIT_REQUIRED = (2, 30, 0)
 SYMJIT_INSTALL = "python -m pip install 'symjit>=2.30.0', or conda install -c conda-forge 'symjit>=2.30'"
 
 
@@ -322,7 +322,7 @@ def _version_tuple(v: str) -> Optional[tuple]:
 
 
 def symjit_problem() -> Optional[str]:
-    """why the imported symjit will not do (not installed, older than 2.29, or without mir_json),
+    """why the imported symjit will not do (not installed, older than 2.30, or without mir_json),
     or None"""
     v = symjit_version()
     need = f"pacrunner needs symjit >= {'.'.join(map(str, SYMJIT_REQUIRED))}: {SYMJIT_INSTALL}"

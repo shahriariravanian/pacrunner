@@ -1,4 +1,4 @@
-"""pacrunner.kernels: the kernels' MIR through symjit's MIR JSON (symjit >= 2.29) and their C.
+"""pacrunner.kernels: the kernels' MIR through symjit's MIR JSON (symjit >= 2.30) and their C.
 
 - the C of every kernel of the golden sets (goldens.py) equals pac-julia's, byte for byte, in full
   and in mixed precision, and so does its MSL (kernel_msl, the Metal runner's; or the refusal);
@@ -7,7 +7,7 @@
   -0 too: the C compiler may fold a negated fma, goldens.zero_sign_blind);
 - julia_repr against Julia's repr (test/data/julia_repr.txt), and the C of hand-made MIR.
 
-Skipped without symjit >= 2.29 (symjit.mir_json); the native comparison also without cc.
+Skipped without symjit >= 2.30 (symjit.mir_json); the native comparison also without cc.
 
     python -m unittest discover -s test/python -p test_kernels.py
 """
@@ -28,7 +28,7 @@ from pacrunner import kernels, uir
 from pacrunner._literal import julia_repr, julia_repr_f32
 from pacrunner.kernels.kernel_c import df64_pair, f32_msl
 
-HAVE_MIR_JSON = kernels.symjit_problem() is None   # symjit >= 2.29 (its native library's version)
+HAVE_MIR_JSON = kernels.symjit_problem() is None   # symjit >= 2.30 (its native library's version)
 if HAVE_MIR_JSON:
     import symjit
 CC = shutil.which("cc")
@@ -38,7 +38,7 @@ def _double(h: str) -> float:
     return struct.unpack("<d", struct.pack("<Q", int(h, 16)))[0]
 
 
-@unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.29 (symjit.mir_json)")
+@unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.30 (symjit.mir_json)")
 class Goldens(unittest.TestCase):
     def test_kernel_c(self):
         compared = 0
@@ -67,7 +67,7 @@ class Goldens(unittest.TestCase):
         self.assertEqual(kernels.read_mir(k.application), kernels.parse_mir(symjit.mir_json(k.application)))
 
 
-@unittest.skipUnless(HAVE_MIR_JSON and CC, "no symjit >= 2.29 or no cc")
+@unittest.skipUnless(HAVE_MIR_JSON and CC, "no symjit >= 2.30 or no cc")
 class Native(unittest.TestCase):
     """the C against symjit's native kernel (the reference sjb2obj's libraries were in pac-julia)"""
 
@@ -257,7 +257,7 @@ class HandMade(unittest.TestCase):
 
 
 class SymjitVersion(unittest.TestCase):
-    """require_symjit: symjit >= 2.29, by its native library's version"""
+    """require_symjit: symjit >= 2.30, by its native library's version"""
 
     def problem(self, version):
         with mock.patch("pacrunner.kernels.mir.symjit_version", return_value=version):
@@ -265,10 +265,10 @@ class SymjitVersion(unittest.TestCase):
 
     def test_versions(self):
         self.assertIn("not installed", self.problem(None))
-        for old in ("2.28.3", "2.9.0", "1.3.3", "symjit 1.3.3", "nonsense"):
+        for old in ("2.29.6", "2.28.3", "2.9.0", "1.3.3", "symjit 1.3.3", "nonsense"):
             self.assertIn("too old", self.problem(old), old)
         if HAVE_MIR_JSON:   # the installed symjit has mir_json
-            for ok in ("2.29.0", "2.29.1", "2.30", "3.0.0"):
+            for ok in ("2.30.0", "2.30", "2.31.0", "3.0.0"):
                 self.assertIsNone(self.problem(ok), ok)
 
     def test_require_raises(self):
@@ -277,7 +277,7 @@ class SymjitVersion(unittest.TestCase):
                 kernels.require_symjit()
             self.assertIn("symjit>=2.30", str(e.exception))   # the hint: the pinned release
 
-    @unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.29")
+    @unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.30")
     def test_the_installed_symjit(self):
         self.assertEqual(kernels.require_symjit(), kernels.symjit_version())
 

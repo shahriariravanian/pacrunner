@@ -814,7 +814,7 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
     fmad = (precision == "mixed" and device not in METAL_DEVICES and device != "cpu") if fmad is None else fmad
     if fmad and precision != "mixed":
         raise UmamiError("fmad = True is not the CPU's bits: precision = mixed only")
-    kernels.require_symjit()   # symjit >= 2.29 (the kernels' MIR), before any work
+    kernels.require_symjit()   # symjit >= 2.30 (the kernels' MIR), before any work
     cflags = _cflags(cflags, cc)   # the default ones (default_cflags) found once
     export_path = os.path.abspath(export) if isinstance(export, (str, os.PathLike)) else None   # or an export already read
     d = uir.read_export(export)
@@ -892,7 +892,7 @@ def umami_libraries(export, metadata, dir, *, optimize_programs: bool = True, in
 
 def main(argv=None) -> int:
     """python -m pacrunner.umami EXPORT METADATA DIR [options]: umami_libraries from the command line (a
-    python with pacrunner and symjit >= 2.29, for scripts that run in another one, such as MadGraph7's);
+    python with pacrunner and symjit >= 2.30, for scripts that run in another one, such as MadGraph7's);
     prints umami_pac.json's path (an error: its message, exit status 1). --help lists the options"""
     import argparse
     ap = argparse.ArgumentParser(prog="python -m pacrunner.umami", description="PacRunner's UMAMI libraries of a provider")

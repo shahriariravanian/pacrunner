@@ -134,7 +134,7 @@ class PacOps(unittest.TestCase):
         self.assertEqual(list(differing(got, want)), [])
 
 
-@unittest.skipUnless(HAVE_SYMJIT, "no symjit >= 2.29")
+@unittest.skipUnless(HAVE_SYMJIT, "no symjit >= 2.30")
 class Simd(unittest.TestCase):
     """the shipped fragments' trees compiled by symjit as library.compile_fragment does, called on all momenta at
     once (SIMD lanes and the scalar tail), and one momentum at a time"""

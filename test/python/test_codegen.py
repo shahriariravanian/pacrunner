@@ -3,7 +3,7 @@ fixture pp_3j's are committed) written again, runner.c, runner.h, the Makefile a
 byte pac-julia's, in its four variants (imported or optimized, straight-line or interpreter); and the
 fixture's folders built and run (`make test`: the outputs against RustiCol's reference values).
 
-Skipped without symjit >= 2.29 (the kernels' MIR); the builds also without cc and make.
+Skipped without symjit >= 2.30 (the kernels' MIR); the builds also without cc and make.
 
     python -m unittest discover -s test/python -p test_codegen.py
 """
@@ -20,7 +20,7 @@ from goldens import FIXTURE_EXPORTS, golden_sets
 
 from pacrunner import codegen, kernels, uir
 
-HAVE_MIR_JSON = kernels.symjit_problem() is None   # symjit >= 2.29 (its native library's version)
+HAVE_MIR_JSON = kernels.symjit_problem() is None   # symjit >= 2.30 (its native library's version)
 HAVE_MAKE = bool(shutil.which("cc") and shutil.which("make"))
 
 VARIANTS = ("imported-straight", "imported-interpreter", "optimized-straight", "optimized-interpreter")
@@ -31,7 +31,7 @@ def variant_program(l, variant):
     return (uir.optimize(l) if variant.startswith("optimized") else l), variant.endswith("interpreter")
 
 
-@unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.29 (symjit.mir_json)")
+@unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.30 (symjit.mir_json)")
 class Goldens(unittest.TestCase):
     def test_folders(self):
         compared = 0
@@ -59,7 +59,7 @@ class Goldens(unittest.TestCase):
         self.assertGreater(compared, 0)
 
 
-@unittest.skipUnless(HAVE_MIR_JSON and HAVE_MAKE, "no symjit >= 2.29, or no cc and make")
+@unittest.skipUnless(HAVE_MIR_JSON and HAVE_MAKE, "no symjit >= 2.30, or no cc and make")
 class MakeTest(unittest.TestCase):
     def test_make_test(self):
         export = FIXTURE_EXPORTS / "pp_3j.json"

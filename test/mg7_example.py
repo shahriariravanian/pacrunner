@@ -17,7 +17,7 @@ usage:
 Needs:
   - MadGraph7 with pyAmpliCol's recurrence export (MadGraphTeam/MadGraph7 PR #452 or later), with
     MadSpace and pyAmpliCol installed in it (`install madspace`, `install pyamplicol`);
-  - this repository and symjit >= 2.29 (conda install -c conda-forge 'symjit>=2.29') in the python
+  - this repository and symjit >= 2.30 (conda install -c conda-forge 'symjit>=2.30') in the python
     that builds the libraries: PACRUNNER_PYTHON, or the python that runs MadGraph7;
   - a C compiler; for --device cuda / cuda_provider the CUDA toolkit (nvcc on the PATH or in
     /usr/local/cuda/bin), and for cuda_provider a CUDA build of MadSpace in

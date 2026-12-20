@@ -34,7 +34,7 @@ import subprocess
 import sys
 
 PACRUNNER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# the python that builds the libraries (pacrunner and symjit >= 2.29): PACRUNNER_PYTHON, else this one
+# the python that builds the libraries (pacrunner and symjit >= 2.30): PACRUNNER_PYTHON, else this one
 PYTHON = os.environ.get("PACRUNNER_PYTHON", sys.executable)
 
 

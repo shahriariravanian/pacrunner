@@ -7,7 +7,7 @@ library whose dispatcher takes every channel and flavour, as pyAmpliCol's stock 
   Interface only the UMAMI functions exported; a channel or flavour the provider does not have, and a
             parameter other than the exported value, refused; an unknown parameter reported
   Units     the devices refused; the programs' names
-Skipped without the corpus (goldens), symjit >= 2.29 or cc.
+Skipped without the corpus (goldens), symjit >= 2.30 or cc.
 
     python -m unittest discover -s test/python -p test_single.py
 """
@@ -119,7 +119,7 @@ def targets():
     return out
 
 
-@unittest.skipUnless(SETS and HAVE_SYMJIT and HAVE_CC, "no corpus, symjit >= 2.29, or cc")
+@unittest.skipUnless(SETS and HAVE_SYMJIT and HAVE_CC, "no corpus, symjit >= 2.30, or cc")
 class Single(unittest.TestCase):
     def check(self, name, device, precision, events=300, seed=3):
         export, m = SETS[name]
@@ -179,7 +179,7 @@ class Single(unittest.TestCase):
             self.check("gg_3g", device, precision, events=150)
 
 
-@unittest.skipUnless(SETS and HAVE_SYMJIT and HAVE_CC and "gg_3g" in SETS, "no corpus, symjit >= 2.29, cc or gg_3g")
+@unittest.skipUnless(SETS and HAVE_SYMJIT and HAVE_CC and "gg_3g" in SETS, "no corpus, symjit >= 2.30, cc or gg_3g")
 class Interface(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

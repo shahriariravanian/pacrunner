@@ -23,7 +23,7 @@ from goldens import bits, first_difference, golden_sets
 
 from pacrunner import codegen, kernels, uir, umami
 
-HAVE_MIR_JSON = kernels.symjit_problem() is None   # symjit >= 2.29 (its native library's version)
+HAVE_MIR_JSON = kernels.symjit_problem() is None   # symjit >= 2.30 (its native library's version)
 
 UMAMI_SETS = [(n, d, e, m) for (n, d, e, m) in golden_sets() if m.get("metadata") and Path(m["metadata"]).is_file()]
 
@@ -36,7 +36,7 @@ def provider_of(export, metadata):
     return d, meta, programs, libraries, channels
 
 
-@unittest.skipUnless(UMAMI_SETS and HAVE_MIR_JSON, "no UMAMI goldens (the corpus) or no symjit >= 2.29")
+@unittest.skipUnless(UMAMI_SETS and HAVE_MIR_JSON, "no UMAMI goldens (the corpus) or no symjit >= 2.30")
 class Goldens(unittest.TestCase):
     def test_libraries(self):
         for (name, folder, export, m) in UMAMI_SETS:

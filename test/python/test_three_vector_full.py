@@ -120,7 +120,7 @@ def _c_outputs(l, momenta, folder):
     return [run(np.array(m, dtype=float).ravel()) for m in momenta]
 
 
-@unittest.skipUnless(HAVE_SYMJIT and HAVE_MAKE, "no symjit >= 2.29, or no cc and make")
+@unittest.skipUnless(HAVE_SYMJIT and HAVE_MAKE, "no symjit >= 2.30, or no cc and make")
 class CRunner(unittest.TestCase):
     def test_make_test(self):
         ls, refs = programs()
@@ -152,7 +152,7 @@ class CRunner(unittest.TestCase):
                         self.assertIn("worst 0)", r.stdout, "not bit for bit RustiCol's")
 
 
-@unittest.skipUnless(HAVE_SYMJIT and HAVE_MAKE, "no symjit >= 2.29, or no cc")
+@unittest.skipUnless(HAVE_SYMJIT and HAVE_MAKE, "no symjit >= 2.30, or no cc")
 class Simd(unittest.TestCase):
     def test_kernels_are_the_c_runners_bits(self):
         import symjit
@@ -179,7 +179,7 @@ class Simd(unittest.TestCase):
                         self.assertEqual(differing(want[:len(ref)], ref), 0, "the C runner against RustiCol's")
 
 
-@unittest.skipUnless(HAVE_SYMJIT and HAVE_CXX, "no symjit >= 2.29 or no C++ compiler")
+@unittest.skipUnless(HAVE_SYMJIT and HAVE_CXX, "no symjit >= 2.30 or no C++ compiler")
 class MetalShim(unittest.TestCase):
     def test_programs(self):
         import test_metal as tm
