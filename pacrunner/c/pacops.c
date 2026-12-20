@@ -328,6 +328,77 @@ PAC_FN void source_embedded(double *out, int family, int orientation, const doub
 /* l Weyl, r vector → Weyl:
  *   o[0] = -i l[0] r[3] - i l[1] r[1] + l[1] r[2] + i l[0] r[0]
  *   o[1] = -l[0] r[2] - i l[0] r[1] + i l[1] r[0] + i l[1] r[3] */
+#ifdef PAC_FUSED
+/* the fused rows (pacops.h, PAC_FUSED): the same sums, each product fused onto the sum so far */
+PAC_FN void vertex_weyl_vector_a(pac_real *out, const pac_real *l, const pac_real *r)
+{
+    rcplx l0 = rget(l, 0), l1 = rget(l, 1);
+    rcplx r0 = rget(r, 0), r1 = rget(r, 1), r2 = rget(r, 2), r3 = rget(r, 3);
+    rput2(out, rcmla_i(rcmla(rcmls_i(rcmls_i(RZERO, l0, r3), l1, r1), l1, r2), l0, r0),
+          rcmla_i(rcmla_i(rcmls_i(rcmls(RZERO, l0, r2), l0, r1), l1, r0), l1, r3));
+}
+
+PAC_FN void vertex_weyl_vector_b(pac_real *out, const pac_real *l, const pac_real *r)
+{
+    rcplx l0 = rget(l, 0), l1 = rget(l, 1);
+    rcplx r0 = rget(r, 0), r1 = rget(r, 1), r2 = rget(r, 2), r3 = rget(r, 3);
+    rput2(out, rcmla_i(rcmla_i(rcmla_i(rcmls(RZERO, l1, r2), l0, r0), l0, r3), l1, r1),
+          rcmla_i(rcmla_i(rcmla(rcmls_i(RZERO, l1, r3), l0, r2), l0, r1), l1, r0));
+}
+
+PAC_FN void vertex_tensor_vector(pac_real *out, const pac_real *l, const pac_real *r)
+{
+    rcplx l0 = rget(l, 0), l1 = rget(l, 1), l2 = rget(l, 2), l3 = rget(l, 3), l4 = rget(l, 4), l5 = rget(l, 5);
+    rcplx r0 = rget(r, 0), r1 = rget(r, 1), r2 = rget(r, 2), r3 = rget(r, 3);
+    rput4(out, rcmla(rcmla(rcmla(RZERO, l0, r1), l1, r2), l2, r3), rcmla(rcmla(rcmla(RZERO, l0, r0), l3, r2), l4, r3),
+          rcmla(rcmls(rcmla(RZERO, l1, r0), l3, r1), l5, r3), rcmls(rcmls(rcmla(RZERO, l2, r0), l4, r1), l5, r2));
+}
+
+PAC_FN void vertex_vector_wedge(pac_real *out, const pac_real *l, const pac_real *r)
+{
+    rcplx l0 = rget(l, 0), l1 = rget(l, 1), l2 = rget(l, 2), l3 = rget(l, 3);
+    rcplx r0 = rget(r, 0), r1 = rget(r, 1), r2 = rget(r, 2), r3 = rget(r, 3);
+    rcplx o[6] = {rcmls(rcmla(RZERO, l0, r1), l1, r0), rcmls(rcmla(RZERO, l0, r2), l2, r0), rcmls(rcmla(RZERO, l0, r3), l3, r0),
+                  rcmls(rcmla(RZERO, l1, r2), l2, r1), rcmls(rcmla(RZERO, l1, r3), l3, r1), rcmls(rcmla(RZERO, l2, r3), l3, r2)};
+    for (int j = 0; j < 6; j++) rput(out, j, o[j]);
+}
+
+PAC_FN static rcplx dot(const pac_real *a, const pac_real *b)
+{
+    return rcmls(rcmls(rcmls(rcmla(RZERO, rget(a, 0), rget(b, 0)), rget(a, 1), rget(b, 1)), rget(a, 2), rget(b, 2)),
+                 rget(a, 3), rget(b, 3));
+}
+
+PAC_FN static rcplx dot_real(const pac_real *a, const pac_real *b)
+{
+    return rfmsr(rfmsr(rfmsr(rmulr(rget(a, 0), b[0]), rget(a, 1), b[1]), rget(a, 2), b[2]), rget(a, 3), b[3]);
+}
+
+PAC_FN void vertex_three_vector(pac_real *out, const pac_real *l, const pac_real *r, const pac_real *u, const pac_real *v)
+{
+    rcplx lr = dot(l, r), lv = dot_real(l, v), ru = dot_real(r, u);
+    rcplx o[4];
+    for (int j = 0; j < 4; j++) {
+        rcplx t = rcmls(rcmla(RZERO, lv, rget(r, j)), ru, rget(l, j));
+        o[j] = rfmar(radd(t, t), lr, u[j] - v[j]);
+    }
+    for (int j = 0; j < 4; j++) rput(out, j, o[j]);
+}
+
+PAC_FN void vertex_three_vector_full(pac_real *out, const pac_real *l, const pac_real *r, const pac_real *u,
+                                     const pac_real *v)
+{
+    pac_real wl[4], wr[4];
+    for (int j = 0; j < 4; j++) {
+        wl[j] = u[j] + 2 * v[j];
+        wr[j] = 2 * u[j] + v[j];
+    }
+    rcplx lr = dot(l, r), lw = dot_real(l, wl), rw = dot_real(r, wr);
+    rcplx o[4];
+    for (int j = 0; j < 4; j++) o[j] = rfmar(rcmls(rcmla(RZERO, lw, rget(r, j)), rw, rget(l, j)), lr, u[j] - v[j]);
+    for (int j = 0; j < 4; j++) rput(out, j, o[j]);
+}
+#else
 PAC_FN void vertex_weyl_vector_a(pac_real *out, const pac_real *l, const pac_real *r)
 {
     rcplx l0 = rget(l, 0), l1 = rget(l, 1);
@@ -417,6 +488,7 @@ PAC_FN void vertex_three_vector_full(pac_real *out, const pac_real *l, const pac
         o[j] = radd(rmulr(lr, u[j] - v[j]), rsub(rmul(lw, rget(r, j)), rmul(rw, rget(l, j))));
     for (int j = 0; j < 4; j++) rput(out, j, o[j]);
 }
+#endif
 
 #ifndef PAC_MIXED
 /* the vertex instruction: out[j] (mode)= o[j] × (coupling × factor) */
@@ -442,6 +514,29 @@ PAC_FN void vertex(double *out, int type, int mode, const double *l, const doubl
 /* ==== propagator: out[j] = o[j] × factor / (k·k) ================================================= */
 
 /* 1 / (k·k) in double; the propagators' numerators take k rounded to pac_real (kr) */
+#ifdef PAC_FUSED
+PAC_FN static double reciprocal_norm(const double *k) { return 1.0 / fma(-k[3], k[3], fma(-k[2], k[2], fma(-k[1], k[1], k[0] * k[0]))); }
+
+PAC_FN void propagator_weyl_a(pac_real *out, const pac_real *c, const double *k, const pac_real *factor)
+{
+    pac_real kr[4] = {(pac_real)k[0], (pac_real)k[1], (pac_real)k[2], (pac_real)k[3]};
+    rcplx c0 = rget(c, 0), c1 = rget(c, 1);
+    rcplx s = rmulr(rget(factor, 0), (pac_real)reciprocal_norm(k));
+    rcplx o0 = rfmar_i(rfmar(rfmsr_i(rmulr(rneg(rmul_i(c0)), kr[3]), c1, kr[1]), c1, kr[2]), c0, kr[0]);
+    rcplx o1 = rfmar_i(rfmar_i(rfmsr_i(rmulr(rneg(c0), kr[2]), c0, kr[1]), c1, kr[0]), c1, kr[3]);
+    rput2(out, rmul(o0, s), rmul(o1, s));
+}
+
+PAC_FN void propagator_weyl_b(pac_real *out, const pac_real *c, const double *k, const pac_real *factor)
+{
+    pac_real kr[4] = {(pac_real)k[0], (pac_real)k[1], (pac_real)k[2], (pac_real)k[3]};
+    rcplx c0 = rget(c, 0), c1 = rget(c, 1);
+    rcplx s = rmulr(rget(factor, 0), (pac_real)reciprocal_norm(k));
+    rcplx o0 = rfmar_i(rfmar_i(rfmar_i(rmulr(rneg(c1), kr[2]), c0, kr[0]), c0, kr[3]), c1, kr[1]);
+    rcplx o1 = rfmar_i(rfmar_i(rfmar(rmulr(rneg(rmul_i(c1)), kr[3]), c0, kr[2]), c0, kr[1]), c1, kr[0]);
+    rput2(out, rmul(o0, s), rmul(o1, s));
+}
+#else
 PAC_FN static double reciprocal_norm(const double *k) { return 1.0 / (((k[0] * k[0] - k[1] * k[1]) - k[2] * k[2]) - k[3] * k[3]); }
 
 /* c Weyl:
@@ -469,6 +564,7 @@ PAC_FN void propagator_weyl_b(pac_real *out, const pac_real *c, const double *k,
     rcplx o1 = radd(radd(radd(rneg(rmul_i(rmulr(c1, kr[3]))), rmulr(c0, kr[2])), rmul_i(rmulr(c0, kr[1]))), rmul_i(rmulr(c1, kr[0])));
     rput2(out, rmul(o0, s), rmul(o1, s));
 }
+#endif
 
 /* c vector, Feynman gauge: o[j] = -i c[j] */
 PAC_FN void propagator_vector(pac_real *out, const pac_real *c, const double *k, const pac_real *factor)

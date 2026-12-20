@@ -547,12 +547,20 @@ static int ref_row(arena *a, const row *w, ref_acc *acc)
         default: ref_form_r(a, edge_fm[w->l], ur); ref_form_r(a, edge_fm[w->r], qr); vertex_three_vector(v, l, r, ur, qr);
         }
         rcplx s = rmul(rget(rscales_tab, (int)w->t), rget(rfactors_tab, (int)w->x));
+#ifdef PAC_FUSED   /* the fused rows (pacops.h): the sum + v_j s as FCMLA's chain onto it */
+        for (int j = 0; j < sh[2]; j++) {
+            if (!w->first) acc[j] = dof(rcmla(rof(acc[j]), rget(v, j), s));
+            else if (w->set) acc[j] = dof(rmul(rget(v, j), s));
+            else acc[j] = dof(rcmla(rx(RE(a, d + j), IM(a, d + j)), rget(v, j), s));
+        }
+#else
         for (int j = 0; j < sh[2]; j++) {
             ref_acc t = RACC_OF(rmul(rget(v, j), s));
             if (!w->first) acc[j] = RACC_ADD(acc[j], t);
             else if (w->set) acc[j] = t;
             else acc[j] = RACC_ADD(RACC_OF(rx(RE(a, d + j), IM(a, d + j))), t);
         }
+#endif
         if (w->last)
             for (int j = 0; j < sh[2]; j++) { rcplx z = RACC_STORE(acc[j]); RE(a, d + j) = z.re; IM(a, d + j) = z.im; }
         return 0;

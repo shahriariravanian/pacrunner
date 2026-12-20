@@ -400,6 +400,156 @@ def inline_split(prog: Lowered, ss: StubSplit, a_body: Optional[list[str]], b_bo
     ss.nbytes = stack_base + (a_slots + b_slots) * vw
 
 
+def inline_split_a64(prog: Lowered, ss: StubSplit, a_body: Optional[list[str]], b_body: list[str],
+                     a_consts: Optional[str], b_consts: Optional[str]) -> None:
+    """ss.asm, ss.nbytes for uirvm_a64_mixed.S (branch a64, AARCH64.md step 7): the stub split as on x86, with
+    every input copied (compile_vm_packed.inline_stub_a64_mixed's way). The frame's scratch (F_KS, x19 the Mem
+    in use): A's Mem block per half (its static inputs as uir_input reads them: a form's half, a scale or the factor
+    broadcast; then its crossing outputs), B's Mem block (every input as a float: a plane component as it is, a
+    form's halves rounded, a scale or the factor rounded and broadcast; the crossing values, A's halves rounded;
+    B's outputs), then the stack the two share. A runs on each half (x19 its block), B once; B's pairs widened,
+    through uir_output's double operations (x the factor, unfused, unless KERNEL_DIRECT; old + value unless SET),
+    rounded into D's components."""
+    from .compile_vm_packed import InlineError, _a64_check
+    stub = prog.stubs[ss.s]
+    s = ss.s
+    nin, nout, nc = len(stub.inputs), 2 * len(stub.outputs), ss.crossing
+    na = len(ss.statics)
+    stack = max(_a64_check(a_body) if nc else 0, _a64_check(b_body))
+    for body, consts in ((a_body if nc else [], a_consts), (b_body, b_consts)):
+        if consts is None and any("x25" in l for l in body):
+            raise InlineError("constants without a label")
+    ma = 16 * (na + nc) if nc else 0           # an A block
+    bo = 2 * ma                                # B's block (from F_KS)
+    mb = 16 * (nin + nc + nout)
+    if bo + mb > 4095 or bo + mb + stack > 1 << 15:
+        raise InlineError("scratch too large")
+    base = {InputKind.IN_L: "x14", InputKind.IN_R: "x16", InputKind.OUT: "x13"}
+    used = {base[i.kind] for i in stub.inputs if i.kind in base}
+    pre = [f"Lstub_{s}:                              /* {stub.kernel.name}: split, A f64 on each half, B f32 */",
+           "    ldp w11, w12, [x19]                 /* the row: w0, w1 */",
+           "    stp x19, x24, [sp, #F_SAVE]",
+           "    ubfx w13, w11, #9, #13", "    EDGE_PLANE 13, w13"]
+    if "x14" in used:
+        pre += ["    and w14, w12, #0x1fff", "    EDGE_PLANE 14, w14"]
+    if "x16" in used:
+        pre += ["    ubfx w16, w12, #13, #13", "    EDGE_PLANE 16, w16"]
+    pre += ["    add x19, sp, #F_KS"]
+    a_slot = {k: m for m, k in enumerate(ss.statics)}
+    for j, i in enumerate(stub.inputs):
+        bslot = f"[x19, #{bo + 16 * j}]"
+        if i.kind in base:                     # B: the component's floats as they are
+            pre += [f"    ldr q0, [{base[i.kind]}, #{32 * i.n + 16 * int(i.im)}]", f"    str q0, {bslot}"]
+            continue
+        if i.kind in (InputKind.MOMENTUM_U, InputKind.MOMENTUM_V):   # the form's halves: A's, B's rounded
+            field = "and w15, w12, #0x1fff" if i.kind == InputKind.MOMENTUM_U else "ubfx w15, w12, #13, #13"
+            pre += [f"    {field}", "    ldr w15, [x26, w15, uxtw #2]", "    FORM_ADDR 15, 15",
+                    f"    ldp q1, q2, [x15, #{32 * i.n}]"]
+            if nc:
+                pre += [f"    str q1, [x19, #{16 * a_slot[j]}]", f"    str q2, [x19, #{ma + 16 * a_slot[j]}]"]
+            pre += ["    fcvtn v0.2s, v1.2d", "    fcvtn2 v0.4s, v2.2d", f"    str q0, {bslot}"]
+            continue
+        if i.kind == InputKind.SCALE:          # g->scales[2 scaleset[n]]
+            pre += [f"    ldr w15, [x9, #{4 * i.n}]", "    add x15, x10, x15, lsl #4"]
+        elif i.kind == InputKind.FACTOR:       # g->factors[2 X + im] (double)
+            pre += ["    lsr w15, w12, #26", "    ldr x17, [x21, #G_FACTORS]", "    add x15, x17, x15, lsl #4"]
+            if i.im:
+                pre += ["    add x15, x15, #8"]
+        else:
+            raise InlineError(f"input {i}")
+        pre += ["    ld1r {v1.2d}, [x15]"]
+        if nc:
+            pre += [f"    str q1, [x19, #{16 * a_slot[j]}]", f"    str q1, [x19, #{ma + 16 * a_slot[j]}]"]
+        pre += ["    fcvtn v0.2s, v1.2d", "    dup v0.4s, v0.s[0]", f"    str q0, {bslot}"]
+    pre += [f"    add x24, x19, #{bo + mb}"]
+    if nc:                                     # A on each half; its outputs rounded into B's crossing slots
+        if a_consts is not None:
+            pre += [f"    adr x25, {a_consts}"]
+        pre += [f"Lst{s}_ahalf:"]
+        pre += [l if l.endswith(":") else "    " + l for l in a_body]
+        pre += [f"    add x19, x19, #{ma}", f"    sub x9, x24, #{mb}", "    cmp x19, x9", f"    b.lo Lst{s}_ahalf",
+                "    add x12, sp, #F_KS"]
+        for j in range(nc):
+            o = 16 * (na + j)
+            pre += [f"    ldr q1, [x12, #{o}]", f"    ldr q2, [x12, #{ma + o}]", "    fcvtn v0.2s, v1.2d",
+                    "    fcvtn2 v0.4s, v2.2d", f"    str q0, [x19, #{16 * (nin + j)}]"]
+    else:
+        pre += [f"    add x19, x19, #{bo}"] if bo else []
+    if b_consts is not None:
+        pre += [f"    adr x25, {b_consts}"]
+    pre += [l if l.endswith(":") else "    " + l for l in b_body]
+    post = ["    mov x25, #16", "    ldp x19, x24, [sp, #F_SAVE]", f"    add x12, sp, #F_KS",
+            "    ldr w11, [x19]", "    and w10, w11, #31",
+            "    ldr w15, [x19, #4]", "    lsr w15, w15, #26", "    ldr x17, [x21, #G_FACTORS]", "    add x15, x17, x15, lsl #4",
+            "    ldr q6, [x15]                       /* the factor (re, im), double */"]
+    for n, c in enumerate(stub.outputs):
+        ore, oim = bo + 16 * (nin + nc + 2 * n), bo + 16 * (nin + nc + 2 * n + 1)
+        dre, dim = f"[x13, #{32 * c}]", f"[x13, #{32 * c + 16}]"
+        post += [f"    ldr q0, [x12, #{ore}]", f"    ldr q1, [x12, #{oim}]",
+                 "    fcvtl v16.2d, v0.2s", "    fcvtl2 v17.2d, v0.4s",     # re halves
+                 "    fcvtl v18.2d, v1.2s", "    fcvtl2 v19.2d, v1.4s",     # im halves
+                 "    cmp w10, #12", f"    b.eq Lst{s}_d{n}"]
+        for r, i in ((16, 18), (17, 19)):     # mul(pair, f), unfused: re = p.re f.re - p.im f.im, im = p.re f.im + p.im f.re
+            post += [f"    fmul v2.2d, v{r}.2d, v6.d[0]", f"    fmul v4.2d, v{i}.2d, v6.d[1]", "    fsub v2.2d, v2.2d, v4.2d",
+                     f"    fmul v3.2d, v{r}.2d, v6.d[1]", f"    fmul v4.2d, v{i}.2d, v6.d[0]", "    fadd v3.2d, v3.2d, v4.2d",
+                     f"    mov v{r}.16b, v2.16b", f"    mov v{i}.16b, v3.16b"]
+        post += [f"Lst{s}_d{n}:", f"    tbnz w11, #6, Lst{s}_s{n}",
+                 f"    ldr q0, {dre}", "    fcvtl v2.2d, v0.2s", "    fcvtl2 v3.2d, v0.4s",
+                 "    fadd v16.2d, v2.2d, v16.2d", "    fadd v17.2d, v3.2d, v17.2d",
+                 f"    ldr q1, {dim}", "    fcvtl v2.2d, v1.2s", "    fcvtl2 v3.2d, v1.4s",
+                 "    fadd v18.2d, v2.2d, v18.2d", "    fadd v19.2d, v3.2d, v19.2d",
+                 f"Lst{s}_s{n}:",
+                 "    fcvtn v0.2s, v16.2d", "    fcvtn2 v0.4s, v17.2d", f"    str q0, {dre}",
+                 "    fcvtn v1.2s, v18.2d", "    fcvtn2 v1.4s, v19.2d", f"    str q1, {dim}"]
+    post += ["    NEXT", ""]
+    ss.asm = "\n".join(pre + post)
+    ss.nbytes = bo + mb + stack
+
+
+def inline_splits_a64(prog: Lowered, splits: dict, folder) -> tuple[dict, list[str]]:
+    """inline_splits for uirvm_a64_mixed.S (inline_split_a64): the listings symjit makes on this machine"""
+    from .compile_simd import jit_listings
+    from .compile_vm_packed import InlineError
+    done, data, byfrag = {}, [], {}
+    for s, ss in splits.items():
+        byfrag.setdefault(ss.key, []).append(s)
+    lines = lambda t: [y for y in (x.split("//")[0].strip() for x in t.splitlines()) if y]
+    for n, (key, stubs) in enumerate(byfrag.items()):
+        ss0 = splits[stubs[0]]
+        texts_a = None
+        if ss0.crossing:
+            dpa = f"Lsa{n}_"
+            whats = [f"asm-simd;code=0;comments=0;data_prefix={dpa}"]
+            whats += [f"asm-simd;body;data=0;exact=0;comments=0;code_prefix=Lk{s}a_;data_prefix={dpa}" for s in stubs]
+            texts_a = jit_listings(application(ss0.a_frag), "neon", folder, whats)
+            if texts_a is None:
+                continue
+        dpb = f"Lsb{n}_"
+        whats = [f"asm-simd-f32;code=0;comments=0;data_prefix={dpb}"]
+        whats += [f"asm-simd-f32;body;data=0;exact=0;comments=0;code_prefix=Lk{s}b_;data_prefix={dpb}" for s in stubs]
+        texts_b = jit_listings(application(ss0.b_frag), "neon", folder, whats)
+        if texts_b is None:
+            continue
+        da = lines(texts_a[0]) if texts_a else []
+        db = lines(texts_b[0])
+        ca = f"Lsa{n}_consts" if "Lsa%d_consts:" % n in da else None
+        cb = f"Lsb{n}_consts" if "Lsb%d_consts:" % n in db else None
+        ok = []
+        for m, s in enumerate(stubs):
+            try:
+                inline_split_a64(prog, splits[s], lines(texts_a[1 + m]) if texts_a else None, lines(texts_b[1 + m]), ca, cb)
+            except InlineError:
+                continue
+            ok.append(s)
+        if not ok:
+            continue
+        for s in ok:
+            done[s] = splits[s]
+        for t in ([da] if texts_a else []) + [db]:
+            data += ["    .p2align 4"] + [l if l.endswith(":") else "    " + l for l in t]
+    return done, data
+
+
 def inline_splits(prog: Lowered, splits: dict, isa: str, klanes: int, folder) -> tuple[dict, list[str]]:
     """the splits symjit lists and that inline: stub -> StubSplit (asm, nbytes set), and the data lines of their
     fragments (A's f64, B's f32 data areas, once per fragment)"""

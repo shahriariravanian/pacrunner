@@ -51,7 +51,14 @@ PAC_FN static inline void put(double *p, int j, cplx z) { p[2 * j] = z.re; p[2 *
 PAC_FN static inline cplx add(cplx a, cplx b) { return cx(a.re + b.re, a.im + b.im); }
 PAC_FN static inline cplx sub(cplx a, cplx b) { return cx(a.re - b.re, a.im - b.im); }
 PAC_FN static inline cplx neg(cplx a) { return cx(-a.re, -a.im); }
+#ifdef PAC_FCMLA
+/* EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md): the complex product as AArch64's FCMLA computes it
+ * (fcmla d, a, b, #0 then #90 on d = +0): each part one product fused into +0 (fma(x, y, +0): a -0 product becomes +0),
+ * then the other product fused into it. The aarch64 assembly VM's; its C reference is this build. */
+PAC_FN static inline cplx mul(cplx a, cplx b) { return cx(fma(-a.im, b.im, fma(a.re, b.re, 0.0)), fma(a.im, b.re, fma(a.re, b.im, 0.0))); }
+#else
 PAC_FN static inline cplx mul(cplx a, cplx b) { return cx(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re); }
+#endif
 PAC_FN static inline cplx mulr(cplx a, double x) { return cx(a.re * x, a.im * x); }  /* complex × real */
 PAC_FN static inline cplx divr(cplx a, double x) { return cx(a.re / x, a.im / x); }  /* complex / real */
 PAC_FN static inline cplx mul_i(cplx a) { return cx(-a.im, a.re); }                  /* i × a */
@@ -86,9 +93,32 @@ PAC_FN static inline void rput(pac_real *p, int j, rcplx z) { p[2 * j] = z.re; p
 PAC_FN static inline rcplx radd(rcplx a, rcplx b) { return rx(a.re + b.re, a.im + b.im); }
 PAC_FN static inline rcplx rsub(rcplx a, rcplx b) { return rx(a.re - b.re, a.im - b.im); }
 PAC_FN static inline rcplx rneg(rcplx a) { return rx(-a.re, -a.im); }
+#if defined(PAC_FCMLA) && !defined(PAC_MIXED)
+PAC_FN static inline rcplx rmul(rcplx a, rcplx b) { return rx(fma(-a.im, b.im, fma(a.re, b.re, 0.0)), fma(a.im, b.re, fma(a.re, b.im, 0.0))); }
+#else
+#if defined(PAC_FCMLA)
+#error "PAC_FCMLA: the double build's (the aarch64 assembly VM, f64)"
+#endif
 PAC_FN static inline rcplx rmul(rcplx a, rcplx b) { return rx(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re); }
+#endif
 PAC_FN static inline rcplx rmulr(rcplx a, pac_real x) { return rx(a.re * x, a.im * x); }
 PAC_FN static inline rcplx rmul_i(rcplx a) { return rx(-a.im, a.re); }
+#ifdef PAC_FUSED
+/* EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md, "fused rows"): the current rows' sums of products as fused
+ * multiply-adds (AArch64's fmla/fmls), each term added to (subtracted from) the sum in the C's order: c + a b, c - a b,
+ * c + i a b, c - i a b (a b as FCMLA's chain onto c), and c +- a x, c +- i a x (x real). Off by default. */
+#if !defined(PAC_FCMLA) || defined(PAC_MIXED)
+#error "PAC_FUSED: with PAC_FCMLA, the double build's"
+#endif
+PAC_FN static inline rcplx rcmla(rcplx c, rcplx a, rcplx b) { return rx(fma(-a.im, b.im, fma(a.re, b.re, c.re)), fma(a.im, b.re, fma(a.re, b.im, c.im))); }
+PAC_FN static inline rcplx rcmls(rcplx c, rcplx a, rcplx b) { return rx(fma(a.im, b.im, fma(-a.re, b.re, c.re)), fma(-a.im, b.re, fma(-a.re, b.im, c.im))); }
+PAC_FN static inline rcplx rcmla_i(rcplx c, rcplx a, rcplx b) { return rx(fma(-a.im, b.re, fma(-a.re, b.im, c.re)), fma(-a.im, b.im, fma(a.re, b.re, c.im))); }
+PAC_FN static inline rcplx rcmls_i(rcplx c, rcplx a, rcplx b) { return rx(fma(a.im, b.re, fma(a.re, b.im, c.re)), fma(a.im, b.im, fma(-a.re, b.re, c.im))); }
+PAC_FN static inline rcplx rfmar(rcplx c, rcplx a, pac_real x) { return rx(fma(a.re, x, c.re), fma(a.im, x, c.im)); }
+PAC_FN static inline rcplx rfmsr(rcplx c, rcplx a, pac_real x) { return rx(fma(-a.re, x, c.re), fma(-a.im, x, c.im)); }
+PAC_FN static inline rcplx rfmar_i(rcplx c, rcplx a, pac_real x) { return rx(fma(-a.im, x, c.re), fma(a.re, x, c.im)); }
+PAC_FN static inline rcplx rfmsr_i(rcplx c, rcplx a, pac_real x) { return rx(fma(a.im, x, c.re), fma(-a.re, x, c.im)); }
+#endif
 PAC_FN static inline rcplx rcombine(rcplx old, rcplx value, int mode) { return mode == MODE_ADD ? radd(old, value) : value; }
 PAC_FN static inline void rput2(pac_real *out, rcplx a, rcplx b) { rput(out, 0, a); rput(out, 1, b); }
 PAC_FN static inline void rput4(pac_real *out, rcplx a, rcplx b, rcplx c, rcplx d)

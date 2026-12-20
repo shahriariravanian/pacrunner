@@ -111,12 +111,20 @@ PAC_FN static UIR_INLINE void vertex_row(const uir_program *g, const uir_arena *
     uint32_t d = edge_start(g, UIR_D(w));
     rcplx s = rmul(rget(g->rscales, UIR_T(w)), rget(g->rfactors, UIR_X(w)));
     uint32_t first = UIR_FIRST(w), set = UIR_SET(w);
+#ifdef PAC_FUSED   /* the fused rows (pacops.h): the sum + v_j s as FCMLA's chain onto it */
+    for (int j = 0; j < n; j++) {
+        if (!first) acc[j] = dof(rcmla(rof(acc[j]), rget(v, j), s));
+        else if (set) acc[j] = dof(rmul(rget(v, j), s));
+        else acc[j] = dof(rcmla(load1(a, d + j), rget(v, j), s));
+    }
+#else
     for (int j = 0; j < n; j++) {
         acc_cplx c = ACC_OF(rmul(rget(v, j), s));
         if (!first) acc[j] = ACC_ADD(acc[j], c);
         else if (set) acc[j] = c;
         else acc[j] = ACC_ADD(ACC_OF(load1(a, d + j)), c);
     }
+#endif
     if (UIR_LAST(w))
         for (int j = 0; j < n; j++) store1(a, d + j, ACC_STORE(acc[j]));
 }
@@ -341,7 +349,47 @@ PAC_FN static UIR_INLINE void run_reduce(const uir_program *g, const uir_arena *
 PAC_FN static int uir_straight_rows(const uir_program *g, const uir_arena *a, double *out);
 #endif
 
-#ifdef UIR_ASM
+#if defined(UIR_ASM) && defined(__aarch64__)
+/* EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md): uir_rows in AArch64 assembly (uirvm_a64.S, Linux and
+ * macOS): the row loop, its dispatch through a branch table, and every row but SOURCE, which calls the
+ * helper below (a kernel row calls the program's uir_stub) (hidden: global for the assembly, not exported from a library). Built with PAC_FCMLA
+ * (pacops.h: the complex product as FCMLA's, the assembly's; the C reference of the same bits). */
+#if defined(PAC_MIXED_CPU) && defined(PAC_UIR_PACKED)
+#define UIR_ASM_MIXED 1                 /* the mixed packed VM (uirvm_a64_mixed.S, step 6): no PAC_FCMLA */
+#endif
+#if defined(__CUDACC__) || (defined(PAC_MIXED) && !defined(UIR_ASM_MIXED)) || \
+    (!defined(UIR_ASM_MIXED) && !defined(PAC_FCMLA)) || (defined(UIR_ASM_MIXED) && defined(PAC_FCMLA))
+#error "UIR_ASM on aarch64: the double build's with PAC_FCMLA (scalar, or packed: PAC_UIR_PACKED = 2), or the mixed packed VM's"
+#endif
+#include <stddef.h>
+/* the layout the assembly reads (uirvm_a64.S) */
+_Static_assert(offsetof(uir_program, rows) == 24 && offsetof(uir_program, edges) == 40 &&
+               offsetof(uir_program, factors) == 56 && offsetof(uir_program, list_first) == 104 &&
+               offsetof(uir_program, list_factor) == 112 && offsetof(uir_program, weights) == 176 &&
+               offsetof(uir_program, rscales) == 200 && offsetof(uir_program, rfactors) == 208 &&
+               offsetof(uir_program, scaleset_first) == 152 && offsetof(uir_program, scaleset_scale) == 160 &&
+               offsetof(uir_program, instance) == 168 && offsetof(uir_program, scales) == 48,
+               "uir_program: uirvm_a64.S's and uirvm_a64_packed.S's G_*");
+_Static_assert(offsetof(uir_arena, forms) == 0 && offsetof(uir_arena, amplitudes) == 8 && offsetof(uir_arena, planes) == 16 &&
+               offsetof(uir_arena, ld) == 24 && offsetof(uir_arena, i) == 32, "uir_arena: uirvm_a64.S's A_*");
+#ifndef UIR_ASM_MIXED
+_Static_assert(sizeof(pac_real) == 8 && sizeof(pac_amp) == 8, "uirvm_a64.S: double planes and amplitudes");
+#endif
+#ifndef UIR_ASM_MIXED
+_Static_assert(sizeof(acc_cplx) == 16, "the vertex runs' sum: 6 x 16 bytes on uirvm_a64.S's stack");
+#endif
+
+#define UIR_ASM_FN __attribute__((visibility("hidden"), noinline, used))
+UIR_ASM_FN void uir_asm_source(const uir_program *g, const uir_arena *a, const uint32_t *w) { run_source(g, a, w); }
+
+__attribute__((visibility("hidden"))) int uir_rows_asm(const uir_program *g, const uir_arena *a, double *out);
+#if defined(PAC_UIR_PACKED) && !defined(UIR_ASM_MIXED) && PAC_UIR_PACKED != 2
+#error "the aarch64 packed VM (uirvm_a64_packed.S): PAC_UIR_PACKED = 2 (float64x2)"
+#endif
+#if defined(UIR_ASM_MIXED) && PAC_UIR_PACKED != 4
+#error "the aarch64 mixed packed VM (uirvm_a64_mixed.S): PAC_UIR_PACKED = 4 (float32x4)"
+#endif
+#elif defined(UIR_ASM)
 /* EXPERIMENTAL (branch asm): uir_rows in x86-64 assembly (uirvm_x64.s, assembled and linked beside
  * runner.c; AVX2 + FMA): the row loop, its dispatch on the opcode through a branch table, the program's
  * and the arena's pointers in registers, and every row but SOURCE and the kernels, which call the helpers
@@ -372,8 +420,10 @@ UIR_ASM_FN int uir_asm_kernel(const uir_program *g, const uir_arena *a, const ui
 
 __attribute__((visibility("hidden"))) int uir_rows_asm(const uir_program *g, const uir_arena *a, double *out);
 
-#ifdef PAC_UIR_PACKED
-/* the packed VM (uirvm_x64_packed.S, plans/uirvm-asm/PACKED.md): a->ld = PAC_UIR_PACKED points, i = 0. SOURCE
+#endif
+
+#if defined(UIR_ASM) && defined(PAC_UIR_PACKED)
+/* the packed VM (uirvm_x64_packed.S, plans/uirvm-asm/PACKED.md; aarch64: uirvm_a64_packed.S, AARCH64.md): a->ld = PAC_UIR_PACKED points, i = 0. SOURCE
  * runs here on each lane in turn; a kernel row through the program's uir_stub_lanes */
 #define UIR_LANES_FOR(stmt) \
     for (size_t k = 0; k < a->ld; k++) { uir_arena const lane = {a->forms, a->amplitudes, a->planes, a->ld, k}; stmt; }
@@ -382,7 +432,7 @@ UIR_ASM_FN void uir_asm_lanes_source(const uir_program *g, const uir_arena *a, c
     UIR_LANES_FOR(run_source(g, &lane, w))
 }
 #if defined(UIR_ASM_MIXED) && defined(PAC_ACC64)
-#error "the mixed packed VM (uirvm_x64_mixed.S) sums the vertices in floats: no PAC_ACC64"
+#error "the mixed packed VM sums the vertices in floats: no PAC_ACC64"
 #endif
 /* a packed stub's output pair into component `component` of its current on the block's lanes (o: re, im
  * columns): uir_output's operations, the row decoded once */
@@ -394,8 +444,13 @@ PAC_FN static UIR_INLINE void uir_output_lanes(const uir_program *g, const uir_a
     double fr = g->factors[2 * (size_t)UIR_X(w)], fi = g->factors[2 * (size_t)UIR_X(w) + 1];
     int direct = UIR_OP(w) == UIR_KERNEL_DIRECT, set = UIR_SET(w) != 0;
     for (int k = 0; k < PAC_UIR_PACKED; k++) {
+#ifdef PAC_FCMLA   /* mul(pair, factor) as FCMLA's (pacops.h) */
+        double vr = direct ? ore[k] : fma(-oim[k], fi, fma(ore[k], fr, 0.0));
+        double vi = direct ? oim[k] : fma(oim[k], fr, fma(ore[k], fi, 0.0));
+#else
         double vr = direct ? ore[k] : ore[k] * fr - oim[k] * fi;
         double vi = direct ? oim[k] : ore[k] * fi + oim[k] * fr;
+#endif
         dre[k] = (pac_real)(set ? vr : (double)dre[k] + vr);
         dim[k] = (pac_real)(set ? vi : (double)dim[k] + vi);
     }
@@ -410,14 +465,13 @@ UIR_ASM_FN int uir_asm_lanes_kernel(const uir_program *g, const uir_arena *a, co
 }
 __attribute__((visibility("hidden"))) int uir_rows_packed(const uir_program *g, const uir_arena *a, double *out);
 #endif
-#endif
 
 PAC_FN int uir_rows(const uir_program *g, const uir_arena *a, double *out)
 {
 #ifdef UIR_STRAIGHT
     return uir_straight_rows(g, a, out);
 #endif
-#if defined(UIR_ASM) && !defined(UIR_ASM_MIXED)
+#if defined(UIR_ASM) && !defined(UIR_ASM_MIXED) && !defined(PAC_FUSED)   /* PAC_FUSED: the packed VM's only */
     return uir_rows_asm(g, a, out);
 #endif
     acc_cplx acc[UIR_MAX_COMPONENTS];   /* the fused run's sum (registers: every index is a constant where used) */

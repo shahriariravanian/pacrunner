@@ -47,10 +47,10 @@ def device_name(device: str) -> str:
 
 
 def mixed_cpu_vm() -> str:
-    """EXPERIMENTAL (branch asm, plans/uirvm-asm/SPLIT.md): the ISA of the mixed packed VM (avx2 or avx512:
+    """EXPERIMENTAL (branch asm, plans/uirvm-asm/SPLIT.md): the ISA of the mixed packed VM (avx2, avx512 or neon:
     PACRUNNER_UIR_ASM), which device cpu with the interpreter builds for precision mixed; "" for none"""
     mode = os.environ.get("PACRUNNER_UIR_ASM", "")
-    return mode if mode in ("avx2", "avx512") else ""
+    return mode if mode in ("avx2", "avx512", "neon") else ""   # neon: aarch64 (branch a64, AARCH64.md)
 
 
 def compile_target(device: str, precision: str = "f64") -> tuple[str, str]:
