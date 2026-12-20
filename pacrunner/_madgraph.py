@@ -8,7 +8,7 @@ MadGraph7 does the rest as usual (phase space, PDFs, scales, cuts, the survey, u
 event files), and `run` returns the cross section:
 
     from pacrunner._madgraph import run              # Provider.run and Output.run wrap it
-    result = run("OUTPUT/lib/pacrunner/A1_pp_jjj_p0", "OUTPUT/SubProcesses/A1_pp_jjj/lc")
+    result = run("OUTPUT/lib/pacrunner-cpu/A1_pp_jjj_p0", "OUTPUT/SubProcesses/A1_pp_jjj/lc")
     print(result["cross_section"], "+-", result["error"], "pb;", result["events"])
 
 or from the shell, with the python of the mg7 output (the shebang of OUTPUT/bin/generate_events):

@@ -139,8 +139,42 @@ class Units(unittest.TestCase):
 
     def test_cli_error_is_exit_1(self):
         with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
-            self.assertEqual(umami.main(["/nonexistent.json", "/nonexistent.json", "/nonexistent", "--fmad"]), 1)
-        self.assertIn("fmad", err.getvalue())
+            self.assertEqual(umami.main(["/nonexistent.json", "/nonexistent.json", "/nonexistent", "--backend", "cuda", "--simd", "avx2"]), 1)
+        self.assertIn("simd", err.getvalue())
+
+    def test_command_line(self):
+        """the flags are compile's options: the build asked for reaches the builder, and _options.arguments gives them back"""
+        from pacrunner import _options
+        calls = []
+
+        def build(export, metadata, dir, options, *, tools, optimize, quiet):
+            calls.append((options, tools, optimize))
+            return "umami_pac.json"
+        with mock.patch.object(umami, "build_libraries", build), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            def run(*flags):
+                self.assertEqual(umami.main(["e", "m", "d", *flags]), 0)
+                return calls[-1]
+            self.assertEqual(run()[0], _options.resolve())
+            self.assertEqual(run("--profile", "cuda", "--precision", "f64", "--no-fused")[0], _options.resolve("cuda-f64", fused=False))
+            (o, tools, optimize) = run("--backend", "cuda", "--no-vm", "--cuda-arch", "sm_90", "--gpu-slots", "3",
+                                       "--hierarchical", "40", "--imported")
+            self.assertEqual((o.name, tools.cuda_arch, tools.gpu_slots, tools.hierarchical, optimize),
+                             ("cuda-straight", "sm_90", 3, 40, False))
+            for profile in ("cpu", "cpu-cc", "cpu-straight", "cpu-scalar", "cuda", "cuda-provider-f64"):
+                for more in ({}, {"fused": False}):
+                    o = _options.resolve(profile, **more)
+                    self.assertEqual(run(*_options.arguments(o))[0], o)
+            o = _options.resolve("cpu-straight", single=True)
+            self.assertEqual(run(*_options.arguments(o))[0], o)
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(run("--device", "cpu", "--fastmath")[0], _options.from_device("cpu", fastmath=True))
+            self.assertIn("deprecated", err.getvalue())
+            out.truncate(0)
+            self.assertEqual(umami.main(["--target", "--profile", "cuda_full", "--precision", "f64"]), 0)
+            self.assertTrue(out.getvalue().endswith("cuda-provider-f64\n"))
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(umami.main(["--target", "--profile", "tpu"]), 1)
+        self.assertIn("profile 'tpu'", err.getvalue())
 
     def test_devices(self):
         self.assertEqual(umami.device_name("cuda_full"), "cuda_provider")

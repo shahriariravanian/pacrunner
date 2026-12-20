@@ -12,6 +12,6 @@ momenta = np.array([
     [477.42987928, 321.30782545, -315.19950074, 159.21634863]])
 
 batch = momenta[None, :, :]                 # a batch of one event
-provider_cpu = a.compile(device="cpu")      # PacRunner's provider, at the param card's parameters
+provider_cpu = a.compile("cpu")             # PacRunner's provider, at the param card's parameters
 rt_cpu = provider_cpu.runtime()             # a pacrunner.Runtime of its channel 0
 print(rt_cpu(batch, 0).matrix_element)      # should print [2.43239313e-05]

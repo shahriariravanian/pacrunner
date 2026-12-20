@@ -18,9 +18,12 @@ GPU), a MadGraph7 checkout with MadSpace for running libraries:
 
     import pacrunner
     pacrunner.configure(madgraph7="~/MadGraph7")      # or PACRUNNER_MADGRAPH7
-    provider = pacrunner.Output("OUTPUT").subprocess("A1_pp_jjj").compile(device="cpu")
+    provider = pacrunner.Output("OUTPUT").subprocess("A1_pp_jjj").compile("cpu")
     out = provider.runtime(channel=0)(momenta, flavours, random_helicity=r)
     out.matrix_element, out.color_index, out.helicity_index
+
+compile(profile, precision, **options) names a build ("cpu", the default and the fastest here, "simd", "cuda",
+"cuda-provider", "metal", ...); compile_umami takes its options themselves (backend, vm, simd, precision, ...).
 
 Nomenclature: an Output holds processes (`generate`, `add process`), split by MadGraph into
 subprocesses (SubProcesses/<name>), one pyAmpliCol artifact each; an artifact's provider (p0, ...) is

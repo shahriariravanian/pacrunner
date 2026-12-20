@@ -3,7 +3,7 @@
 
   1. MadGraph7 generates the process with pyAmpliCol ([amplicol]) and writes an mg7 output;
   2. pyAmpliCol exports the output's recurrence programs (`pyamplicol export-recurrence`), and
-     pacrunner builds one UMAMI library per program (pacrunner.umami.umami_libraries, run as
+     pacrunner builds one UMAMI library per program (pacrunner.umami.build_libraries, run as
      `python -m pacrunner.umami` in PACRUNNER_PYTHON, by default this python);
   3. MadSpace integrates and generates events on those libraries (test/mg7_run.py swaps them in for
      the stock pyAmpliCol library of the run);
@@ -11,7 +11,7 @@
 
 usage:
   python mg7_example.py --mg7 MADGRAPH7 [--process 'g g > g g g'] [--output DIR] [--events N]
-                        [--device cpu|cuda|cuda_provider] [--precision f64|mixed] [--color lc|full]
+                        [--profile cpu|simd|cuda|cuda-provider|...] [--precision f64|mixed] [--color lc|full]
                         [--pdf SET] [--batch N] [--seed N] [--stock] [--keep-scales]
 
 Needs:
@@ -19,19 +19,20 @@ Needs:
     MadSpace and pyAmpliCol installed in it (`install madspace`, `install pyamplicol`);
   - this repository and symjit >= 2.30 (conda install -c conda-forge 'symjit>=2.30') in the python
     that builds the libraries: PACRUNNER_PYTHON, or the python that runs MadGraph7;
-  - a C compiler; for --device cuda / cuda_provider the CUDA toolkit (nvcc on the PATH or in
-    /usr/local/cuda/bin), and for cuda_provider a CUDA build of MadSpace in
+  - a C compiler; for the cuda profiles the CUDA toolkit (nvcc on the PATH or in
+    /usr/local/cuda/bin), and for cuda-provider a CUDA build of MadSpace in
     MADGRAPH7/madspace/install-cuda (cmake -DENABLE_CUDA=ON).
 
-Devices: cpu: the programs as C on MadSpace's CPU threads; cuda: the programs on the GPU, MadSpace
-on the CPU (full colour possible); cuda_provider: MadSpace itself on the GPU (leading colour only).
---precision mixed (GPU only): f32 currents with f64 denominators, about 1e-6 on the cross section.
+Profiles (pacrunner._options.PROFILES): cpu (the default): the programs on MadSpace's CPU threads, the fastest
+build of this machine; cuda: the programs on the GPU, MadSpace on the CPU (full colour possible); cuda-provider:
+MadSpace itself on the GPU (leading colour only). --precision f64 (the CPU's default) or mixed (the GPUs': f32 with f64
+where it matters, about 1e-6 on the cross section). --no-fused: the reference bits.
 
 The run card is edited as MadGraph7's own [amplicol] acceptance test edits it (fixed scales at the
 Z mass, no systematics, no MadNIS, no plots; --keep-scales keeps the card's scale choice). The
 libraries are built for the param card of the output: build them again after changing it.
 
-With f64 the PacRunner libraries give the stock library's matrix elements bit for bit at the
+With --precision f64 --no-fused the PacRunner libraries give the stock library's matrix elements bit for bit at the
 exported alpha_s; at another alpha_s (the PDF set's, in a normal run) they are rescaled by its
 power, which agrees to about 1e-11.
 """
@@ -48,6 +49,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import mg7_run  # noqa: E402  (test/mg7_run.py: the export, and the run on PacRunner's libraries)
+from mg7_run import _options  # noqa: E402
 
 
 def generate(mg7, process, output):
@@ -80,17 +82,17 @@ def edit_card(output, settings, sections=None):
     open(path, "w").write(card)
 
 
-def build_libraries(output, device, precision, python=None):
+def build_libraries(output, options, python=None):
     """Step 2: the recurrence export of each [amplicol] provider and its PacRunner libraries, built by
     `python -m pacrunner.umami` in `python` (default: PACRUNNER_PYTHON, else this python)."""
     build = mg7_run.python_build(python or mg7_run.PYTHON)
 
-    def counted(export, metadata, folder, device_, precision_):
-        build(export, metadata, folder, device_, precision_)
+    def counted(export, metadata, folder, options):
+        build(export, metadata, folder, options)
         count = len(json.load(open(os.path.join(folder, "umami_pac.json")))["libraries"])
         print(f"  {count} libraries in {folder}", flush=True)
 
-    return mg7_run.prepare(output, device, precision=precision, build=counted)
+    return mg7_run.prepare(output, options, build=counted)
 
 
 def result(output):
@@ -120,8 +122,7 @@ def main():
     parser.add_argument("--process", default="g g > g g g", help="the process ('a ; b' for several)")
     parser.add_argument("--output", default=None, help="the mg7 output directory (default: ./pac_<process>)")
     parser.add_argument("--events", type=int, default=10000)
-    parser.add_argument("--device", default="cpu", choices=["cpu", "cuda", "cuda_provider"])
-    parser.add_argument("--precision", default="f64", choices=["f64", "mixed"])
+    _options.add_arguments(parser)
     parser.add_argument("--color", default="lc", choices=["lc", "full"], help="colour accuracy of the run")
     parser.add_argument("--pdf", default=None, help="the LHAPDF set of both beams (default: the card's)")
     parser.add_argument("--batch", type=int, default=None, help="MadSpace's batch size (default: the card's)")
@@ -129,10 +130,13 @@ def main():
     parser.add_argument("--stock", action="store_true", help="also run the stock pyAmpliCol library")
     parser.add_argument("--keep-scales", action="store_true", help="keep the card's scale choice")
     args = parser.parse_args()
-    if args.precision != "f64" and args.device == "cpu":
-        parser.error("--precision mixed needs --device cuda or cuda_provider")
-    if args.color != "lc" and args.device == "cuda_provider":
-        parser.error("--device cuda_provider runs leading colour only")
+    try:
+        options = _options.resolve_options(**_options.build_options(args))
+    except _options.PacRunnerError as e:
+        parser.error(str(e))
+    gpu = options.madspace == "gpu"
+    if args.color != "lc" and gpu:
+        parser.error(f"{options.name} runs leading colour only")
     mg7 = os.path.abspath(args.mg7)
     name = re.sub(r"[^A-Za-z0-9]+", "_", args.process).strip("_")
     output = os.path.abspath(args.output or f"pac_{name}")
@@ -151,9 +155,9 @@ def main():
         settings.update({"cpu_batch_size": args.batch, "gpu_batch_size": args.batch, "max_batch_size": max(args.batch, 32000)})
     edit_card(output, settings, [("systematics", "enable", "false"), ("madnis", "enable", "false")])
 
-    print(f"2. recurrence export and PacRunner libraries ({args.device}, {args.precision})", flush=True)
+    print(f"2. recurrence export and PacRunner libraries ({options.name}, {options.precision})", flush=True)
     start = time.time()
-    build_libraries(output, args.device, args.precision)
+    build_libraries(output, options)
     print(f"  built in {time.time() - start:.1f} s", flush=True)
 
     stock = None
@@ -164,10 +168,9 @@ def main():
         launch(output, command, os.path.join(output, "stock-build.log"))
         stock = launch(output, command, os.path.join(output, "stock.log"))
 
-    variant = args.device if args.precision == "f64" else f"{args.device}-{args.precision}"
-    print(f"3. the run on PacRunner's libraries ({variant})", flush=True)
-    edit_card(output, {"device": '["cuda"]' if args.device == "cuda_provider" else '["cpu"]'})
-    ours = launch(output, [sys.executable, os.path.join(HERE, "mg7_run.py"), "run", output, "--device", variant, "-f"],
+    print(f"3. the run on PacRunner's libraries ({options.name})", flush=True)
+    edit_card(output, {"device": '["cuda"]' if gpu else '["cpu"]'})
+    ours = launch(output, [sys.executable, os.path.join(HERE, "mg7_run.py"), "run", output, *_options.arguments(options), "-f"],
                   os.path.join(output, "pacrunner.log"))
 
     print()
@@ -178,7 +181,7 @@ def main():
     if stock:
         difference = abs(ours[0] - stock[0])
         print(f"  difference: {difference / abs(stock[0]):.2e} relative, {difference / stock[1]:.2g} statistical errors")
-        if args.device == "cuda_provider":
+        if gpu:
             print("  (MadSpace samples differently on the GPU: the runs agree within the statistical error)")
     return 0
 

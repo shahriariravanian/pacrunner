@@ -291,3 +291,48 @@ def from_table(table: dict) -> "BuildOptions | None":
                            single=bool(table.get("single")), here=False)
     except PacRunnerError:
         return None
+
+
+def _simd_argument(text):
+    return {"yes": True, "no": False}.get(text, text)
+
+
+def add_arguments(parser, former=False):
+    """compile's arguments as command-line flags (build_options reads them back): --profile, and one flag per build
+    option; former=True: also --device, --interpreter and --fastmath"""
+    import argparse
+    g = parser.add_argument_group("the build", "a profile, and options in place of the profile's (pacrunner._options)")
+    flag = argparse.BooleanOptionalAction
+    g.add_argument("--profile", metavar="NAME", help=f"default: cpu, the fastest CPU build here. One of {', '.join(PROFILES)}")
+    g.add_argument("--precision", choices=(*PRECISIONS, *PRECISION_ALIASES), help="default: f64 on the CPU, mixed on a GPU")
+    g.add_argument("--backend", choices=(*BACKENDS, "gpu"), help="where the matrix elements are computed")
+    g.add_argument("--madspace", choices=("cpu", "gpu"), help="where MadSpace is (gpu: with the cuda backend)")
+    g.add_argument("--vm", action=flag, default=None, help="the UIR interpreter, or straight-line code")
+    g.add_argument("--compiler", choices=COMPILERS, help="cc (C, nvcc, Metal's), symjit, or asm (the assembly VMs)")
+    g.add_argument("--simd", type=_simd_argument, choices=(True, False, *ISAS), metavar="{yes,no," + ",".join(ISAS) + "}",
+                   help="several events at a time (CPU); yes: this machine's best instruction set")
+    g.add_argument("--fused", action=flag, default=None, help="fused multiply-adds (the default); --no-fused: the reference bits")
+    g.add_argument("--single", action="store_true", default=None,
+                   help="one library for the provider, with the stock library's interface (CPU, straight-line code)")
+    if former:
+        g.add_argument("--device", help="deprecated: the build of a former device name")
+        g.add_argument("--interpreter", action="store_true", default=None, help="deprecated: with --device cpu, the C interpreter")
+        g.add_argument("--fastmath", action="store_true", default=None, help="deprecated: with --device, --fused")
+
+
+def build_options(args, **more) -> dict:
+    """compile_umami's keywords from add_arguments' flags; `more`: options set by the caller"""
+    given = {k: getattr(args, k) for k in CHOICES if k != "precision"}
+    former = [getattr(args, k, None) for k in ("device", "interpreter", "fastmath")]
+    if any(v is not None for v in former):
+        print("--device, --interpreter and --fastmath are deprecated: --profile, --vm and --fused", file=sys.stderr)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)   # said above
+        return compile_options(args.profile, args.precision, *former, **{**given, **more})
+
+
+def arguments(o: BuildOptions) -> list:
+    """the flags of a build (add_arguments), for a process of its own"""
+    simd = o.simd if o.simd else "no"
+    return ["--backend", o.backend, "--madspace", o.madspace, "--vm" if o.vm else "--no-vm", "--compiler", o.compiler,
+            "--simd", simd, "--precision", o.precision, "--fused" if o.fused else "--no-fused", *(["--single"] if o.single else [])]

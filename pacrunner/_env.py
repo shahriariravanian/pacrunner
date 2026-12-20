@@ -31,8 +31,6 @@ STRAIGHT_DEVICES = {"cuda-straight": "cuda", "metal-straight": "metal"}
 DEVICES = ("cpu", CPU_JIT, *SIMD_DEVICES, "cuda", "cuda_provider", "metal", *STRAIGHT_DEVICES)
 # cuda_full: everything on the GPU (MadSpace's GPU runtime); simd: this machine's SIMD device (simd_device)
 DEVICE_ALIASES = {"cuda_full": "cuda_provider", "simd": None}
-# f64; mixed: a GPU's f32 currents (Metal: f32/df64); split: a SIMD device's split kernels (f64 + f32)
-PRECISIONS = ("f64", "mixed", "split")
 
 
 def device_name(device: str) -> str:
@@ -46,59 +44,11 @@ def device_name(device: str) -> str:
     return DEVICE_ALIASES.get(device) or device
 
 
-def compile_target(device: str, precision: str = "f64") -> tuple[str, str]:
-    """(device, precision) of a build: the device's own name (device_name), and for metal always
-    "mixed" (Metal has no f64: mixed f32/df64). A SIMD device's name may carry its precision
-    ("simd-avx2-split", "simd-split"); "mixed" on a SIMD device is "split" (its former name). An
-    unknown device or precision, metal off macOS, or a SIMD device (or cpu-jit, f64 only) this machine
-    cannot build (symjit's JIT compiles the kernels: simd_devices), is a PacRunnerError"""
-    if device.endswith("-split") and device != "-split":
-        device, precision = device[:-len("-split")], "split"
-    name = device_name(device)
-    if name not in DEVICES:
-        raise PacRunnerError(f"device {device!r}: one of {', '.join(DEVICES)}, or gpu, "
-                             f"{', '.join(DEVICE_ALIASES)}, or a SIMD device with -split")
-    if precision not in PRECISIONS:
-        raise PacRunnerError(f"precision {precision!r}: one of {', '.join(PRECISIONS)}")
-    if name in ("metal", "metal-straight"):
-        if sys.platform != "darwin":
-            raise PacRunnerError(f"device {device!r} is {name} (an Apple GPU): macOS only")
-        return name, "mixed"
-    if name in SIMD_DEVICES:
-        if name not in simd_devices():
-            here = ", ".join(simd_devices()) or "none"
-            raise PacRunnerError(f"device {name!r} does not build on this machine ({platform.machine()}; its SIMD "
-                                 f"devices: {here})")
-        if precision == "mixed":
-            precision = "split"
-        return name, precision
-    if name == CPU_JIT:
-        if not simd_devices():
-            raise PacRunnerError(f"device {CPU_JIT!r} does not build on this machine ({platform.machine()}): symjit's JIT "
-                                 "compiles its kernels, as a SIMD device's (x86-64 with AVX2 and FMA, or aarch64)")
-        if precision != "f64":
-            raise PacRunnerError(f"device {CPU_JIT!r} is f64 only (precision {precision!r}: a SIMD or GPU device)")
-        return name, precision
-    if precision == "split":
-        raise PacRunnerError(f"precision 'split' needs a SIMD device ({', '.join(SIMD_DEVICES)}, simd)")
-    if precision != "f64" and name == "cpu":
-        raise PacRunnerError(f"precision {precision!r} needs a GPU device (cuda, cuda_provider, metal, cuda-straight, "
-                             "metal-straight) or a SIMD device")
-    return name, precision
-
-
 def cpu_jit_isa() -> str | None:
     """the instruction set of the SIMD kernel whose scalar code device cpu-jit runs: avx2 on x86-64 (its fragments
     use 14 registers, which scalar code has too), neon on aarch64; None where no SIMD device builds"""
     here = simd_devices()
     return None if not here else ("neon" if here[0] == "simd-neon" else "avx2")
-
-
-def library_name(device: str, precision: str = "f64") -> str:
-    """the name of a build (compile_target's): its device, and its precision unless f64
-    ("simd-avx512-split", "cuda-mixed", "cpu")"""
-    device, precision = compile_target(device, precision)
-    return device if precision == "f64" else f"{device}-{precision}"
 
 
 def _cpu_flags() -> set:

@@ -2,10 +2,10 @@
 
     PACRUNNER_MADGRAPH7=~/MadGraph7 PACRUNNER_TEST_MG7_OUTPUT=OUTPUT python -m unittest discover -s test/python
 
-PACRUNNER_TEST_MG7_OUTPUT: an mg7 output whose libraries were built (lib/pacrunner/<name>, the CPU
-ones: test/mg7_run.py prepare) and whose stock library exists (lib/libamplicol_<name>.so: after one
+PACRUNNER_TEST_MG7_OUTPUT: an mg7 output whose libraries were built with the reference bits
+(lib/pacrunner-cpu-straight-unfused/<name>: test/mg7_run.py prepare OUTPUT --profile cpu-straight --no-fused) and whose stock library exists (lib/libamplicol_<name>.so: after one
 generate_events). PACRUNNER_TEST_CUDA_OUTPUT: one with CUDA provider libraries
-(lib/pacrunner-cuda_provider/<name>; MadSpace's CUDA build, CuPy), run in a separate process (one
+(lib/pacrunner-cuda-provider-f64-unfused/<name>: prepare --profile cuda-provider --precision f64 --no-fused; MadSpace's CUDA build, CuPy), run in a separate process (one
 MadSpace build per process). Skipped without them."""
 
 import glob
@@ -37,7 +37,7 @@ def same(a, b):
     return all_same_bits(a, b)
 
 
-def library_folder(output, kind="pacrunner"):
+def library_folder(output, kind="pacrunner-cpu-straight-unfused"):
     found = sorted(glob.glob(os.path.join(output, "lib", kind, "*", "umami_pac.json")))
     if not found:
         raise unittest.SkipTest(f"{output}: no lib/{kind}/*/umami_pac.json")
@@ -120,7 +120,7 @@ CUDA_SCRIPT = r"""
 import json, sys, numpy as np
 sys.path.insert(0, sys.argv[2])
 import test_runtime as t, pacrunner
-lib = pacrunner.Provider(t.library_folder(sys.argv[1], "pacrunner-cuda_provider"))
+lib = pacrunner.Provider(t.library_folder(sys.argv[1], "pacrunner-cuda-provider-f64-unfused"))
 meta = json.load(open(lib.table["metadata"]))
 rng = np.random.default_rng(3)
 ok = True
@@ -142,7 +142,7 @@ print("CUDA", lib.precision, "ok" if ok else "DIFFERENT")
 @unittest.skipUnless(CUDA_OUTPUT, "PACRUNNER_TEST_CUDA_OUTPUT not set")
 class CudaLibrary(unittest.TestCase):
     def test_cuda_provider_runtime_is_the_stock_library(self):
-        library_folder(CUDA_OUTPUT, "pacrunner-cuda_provider")   # skips here, not in the child process
+        library_folder(CUDA_OUTPUT, "pacrunner-cuda-provider-f64-unfused")   # skips here, not in the child process
         # a process of its own: MadSpace's CUDA build (configure(cuda=True)), CuPy
         env = dict(os.environ)
         r = subprocess.run([sys.executable, "-c", CUDA_SCRIPT, CUDA_OUTPUT, os.path.dirname(__file__)],

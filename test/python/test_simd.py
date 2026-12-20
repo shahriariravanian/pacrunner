@@ -350,54 +350,61 @@ class Units(unittest.TestCase):
                                    _cpu_flags=lambda: set(flags.split()))
 
     def test_devices(self):
+        """the former device names, in the machines that have them (the builds: test_options.py)"""
+        from pacrunner import _options
+
+        def target(device, precision="f64"):
+            return _options.former_names(_options.from_device(device, precision))
+
+        def name(device):
+            return _options.from_device(device).name
         with self.machine("x86_64", "sse avx2 fma avx512f avx512dq"):
             self.assertEqual(_env.simd_devices(), ("simd-avx2", "simd-avx512"))
             self.assertEqual(_env.device_name("simd"), "simd-avx512")
-            self.assertEqual(_env.compile_target("simd"), ("simd-avx512", "f64"))
-            self.assertEqual(_env.compile_target("simd-split"), ("simd-avx512", "split"))
-            self.assertEqual(_env.compile_target("simd", "split"), ("simd-avx512", "split"))
-            self.assertEqual(_env.compile_target("simd-avx2-split"), ("simd-avx2", "split"))
-            self.assertEqual(_env.compile_target("simd-avx2", "mixed"), ("simd-avx2", "split"))   # the former name
-            self.assertEqual(_env.library_name("simd-split"), "simd-avx512-split")
-            self.assertEqual(_env.library_name("simd-avx2"), "simd-avx2")
+            self.assertEqual(target("simd"), ("simd-avx512", "f64"))
+            self.assertEqual(target("simd-split"), ("simd-avx512", "split"))
+            self.assertEqual(target("simd", "split"), ("simd-avx512", "split"))
+            self.assertEqual(target("simd-avx2-split"), ("simd-avx2", "split"))
+            self.assertEqual(target("simd-avx2", "mixed"), ("simd-avx2", "split"))   # the former name
+            self.assertEqual(name("simd-split"), "simd-mixed-unfused")
+            self.assertEqual(name("simd-avx2"), "simd-avx2-unfused")
             with self.assertRaisesRegex(_env.PacRunnerError, "does not build on this machine"):
-                _env.compile_target("simd-neon")
-            with self.assertRaisesRegex(_env.PacRunnerError, "needs a SIMD device"):
-                _env.compile_target("cpu", "split")
-            with self.assertRaisesRegex(_env.PacRunnerError, "needs a SIMD device"):
-                _env.compile_target("cuda", "split")
-            with self.assertRaisesRegex(_env.PacRunnerError, "needs a GPU device"):
-                _env.compile_target("cpu", "mixed")
-            self.assertEqual(_env.compile_target("cpu-jit"), ("cpu-jit", "f64"))
-            self.assertEqual(_env.library_name("cpu-jit"), "cpu-jit")
+                target("simd-neon")
+            with self.assertRaisesRegex(_env.PacRunnerError, "SIMD build"):
+                target("cpu", "split")
+            self.assertEqual(target("cuda", "split"), ("cuda", "mixed"))   # one idea, one word
+            with self.assertRaisesRegex(_env.PacRunnerError, "SIMD build"):
+                target("cpu", "mixed")
+            self.assertEqual(target("cpu-jit"), ("cpu-jit", "f64"))
+            self.assertEqual(name("cpu-jit"), "cpu-jit-unfused")
             self.assertEqual(_env.cpu_jit_isa(), "avx2")      # avx2's fragments also where AVX-512 is
-            with self.assertRaisesRegex(_env.PacRunnerError, "f64 only"):
-                _env.compile_target("cpu-jit", "split")
-            with self.assertRaisesRegex(_env.PacRunnerError, "f64 only"):
-                _env.compile_target("cpu-jit", "mixed")
+            with self.assertRaisesRegex(_env.PacRunnerError, "SIMD build"):
+                target("cpu-jit", "split")
+            with self.assertRaisesRegex(_env.PacRunnerError, "SIMD build"):
+                target("cpu-jit", "mixed")
         with self.machine("x86_64", "sse avx2 fma"):
             self.assertEqual(_env.device_name("simd"), "simd-avx2")
             self.assertEqual(_env.cpu_jit_isa(), "avx2")
             with self.assertRaisesRegex(_env.PacRunnerError, "does not build on this machine"):
-                _env.compile_target("simd-avx512")
+                target("simd-avx512")
         for arm in ("aarch64", "arm64"):
             with self.machine(arm):
-                self.assertEqual(_env.compile_target("simd-split"), ("simd-neon", "split"))
-                self.assertEqual(_env.library_name("simd-neon-split"), "simd-neon-split")
-                self.assertEqual(_env.compile_target("cpu-jit"), ("cpu-jit", "f64"))
+                self.assertEqual(target("simd-split"), ("simd-neon", "split"))
+                self.assertEqual(name("simd-neon-split"), "simd-mixed-unfused")
+                self.assertEqual(target("cpu-jit"), ("cpu-jit", "f64"))
                 self.assertEqual(_env.cpu_jit_isa(), "neon")
                 with self.assertRaisesRegex(_env.PacRunnerError, "does not build on this machine"):
-                    _env.compile_target("simd-avx2")
+                    target("simd-avx2")
         with self.machine("riscv64"):
             self.assertEqual(_env.simd_devices(), ())
             with self.assertRaisesRegex(_env.PacRunnerError, "device 'simd'"):
-                _env.compile_target("simd")
-            with self.assertRaisesRegex(_env.PacRunnerError, "does not build on this machine"):
-                _env.compile_target("cpu-jit")
+                target("simd")
+            with self.assertRaisesRegex(_env.PacRunnerError, "do not build on this machine"):
+                target("cpu-jit")
             self.assertIsNone(_env.cpu_jit_isa())
         with self.machine("x86_64", "sse avx"):     # no AVX2: no SIMD device, no cpu-jit
-            with self.assertRaisesRegex(_env.PacRunnerError, "does not build on this machine"):
-                _env.compile_target("cpu-jit")
+            with self.assertRaisesRegex(_env.PacRunnerError, "do not build on this machine"):
+                target("cpu-jit")
 
     def test_simd_needs_a_simd_device(self):
         if not (SETS and HAVE_SYMJIT):

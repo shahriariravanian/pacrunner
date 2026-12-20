@@ -8,7 +8,7 @@ run.device = ["cpu"], e.g. `generate p p > z j [amplicol]`, `add process p p > z
 test_mg7_amplicol card: tests/acceptance_tests/test_mg7_amplicol.py _edit_run_card, then aS =
 0.13000271085472234): the runs are compared with the stock run bit for bit, and with another alpha_s
 per event (a dynamic scale) PacRunner's (alpha_s / alpha_s0)^power scaling differs from the stock
-library by an ulp, which changes the unweighting. The tests compile its libraries (lib/pacrunner/, ~20 s the first time) and add
+library by an ulp, which changes the unweighting. The tests compile its libraries (lib/pacrunner-*/, ~20 s the first time) and add
 runs to its Events/ (a stock one, then on PacRunner: each a few seconds for this process). The
 param-card reader's test needs nothing."""
 
@@ -64,18 +64,12 @@ class ParamCard(unittest.TestCase):
                           "pacrunner-cuda-provider"])
         # gpu is this system's GPU with MadSpace on the CPU; metal is always mixed (no f64), macOS only
         with unittest.mock.patch.object(_env.sys, "platform", "linux"):
-            self.assertEqual(_env.compile_target("gpu"), ("cuda", "f64"))
             self.assertEqual(_mad.library_folder_name(resolve("gpu")), "pacrunner-cuda")
             with self.assertRaisesRegex(pacrunner.PacRunnerError, "macOS only"):
-                _env.compile_target("metal")
+                resolve("metal")
         with unittest.mock.patch.object(_env.sys, "platform", "darwin"):
             for device in ("metal", "gpu"):
-                self.assertEqual(_env.compile_target(device, "f64"), ("metal", "mixed"))
                 self.assertEqual(_mad.library_folder_name(resolve(device)), "pacrunner-metal")
-        with self.assertRaisesRegex(pacrunner.PacRunnerError, "device 'opencl'"):
-            _env.compile_target("opencl")
-        with self.assertRaisesRegex(pacrunner.PacRunnerError, "needs a GPU device"):
-            _env.compile_target("cpu", "mixed")
         self.assertEqual(pacrunner._env.device_name("cuda_full"), "cuda_provider")
 
 

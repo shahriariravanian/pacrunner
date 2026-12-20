@@ -17,7 +17,7 @@ generators and [MadGraph](https://github.com/MadGraphTeam/MadGraph7) ecosystem.
    python pyamplicol/install.py --source -y
    ```
    Do not pass `--system`: the builds go to `madspace/install` and `pyamplicol/install`.
-3. Optional, for `device="cuda_full"` (MadSpace itself on the GPU): a CUDA build of MadSpace in
+3. Optional, for the profile `cuda-provider` (MadSpace itself on the GPU): a CUDA build of MadSpace in
    `madspace/install-cuda`, next to the CPU build of step 2 (whose build dependencies it uses):
    ```sh
    cd madspace
@@ -26,9 +26,9 @@ generators and [MadGraph](https://github.com/MadGraphTeam/MadGraph7) ecosystem.
        -Ccmake.define.ENABLE_CUDA=ON -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=120 \
        -Ccmake.define.ENABLE_OPENBLAS=ON -Ccmake.build-type=Release .
    ```
-   `device="cuda"` does not need it (the matrix elements on the GPU, MadSpace on the CPU).
+   The profile `cuda` does not need it (the matrix elements on the GPU, MadSpace on the CPU).
 4. Install PacRunner from PyPI: `python -m pip install pacrunner`, or `python -m pip install "pacrunner[cuda]"`
-   for the CUDA devices (it adds CuPy). numpy and symjit (2.30.0 or later) come with it; to use conda-forge's
+   for the CUDA builds (it adds CuPy). numpy and symjit (2.30.0 or later) come with it; to use conda-forge's
    symjit, install it first (`conda install -c conda-forge 'symjit>=2.30.0'`) and pip keeps it.
 5. Or, to work on PacRunner itself, install it from a clone, editable:
    `git clone https://github.com/shahriariravanian/pacrunner`, `cd pacrunner`, then `python -m pip install -e .`
@@ -88,75 +88,40 @@ import pacrunner
 a = pacrunner.Artifact("artifacts/zgg/")    # a pyAmpliCol artifact
 process, momenta = a.validation_points()[0]
 batch = momenta[None, :, :]                 # a batch of one event
-provider_cpu = a.compile(device="cpu")      # PacRunner's provider on the CPU
+provider_cpu = a.compile("cpu")             # PacRunner's provider on the CPU
 rt_cpu = provider_cpu.runtime()             # a pacrunner.Runtime of its channel 0
 print(rt_cpu(batch, 0).matrix_element)      # should print [2.43239313e-05]
 ```
 
-The main change is using `a.compile(device="cpu")` instead of `a.stock()`. This function does the 
+The main change is using `a.compile("cpu")` instead of `a.stock()`. `"cpu"` is a *profile*, the name of a build
+([Builds](#builds) lists them); it is also the default, the fastest CPU build of the machine. The function does the
 following operations:
 
 1. Creating a folder `artifacts/.pacrunner-build/zgg/p0-cpu/`.
 2. Exporting the recurrence program using `pyamplicol --export-recurrence` and saving it as `artifacts/.pacrunner-build/zgg/p0-cpu/export.json`.
-3. Writing the source files for the CPU provider using `export.json` and the meta data in `artifacts/zgg`.
+3. Writing the source files of the CPU provider using `export.json` and the meta data in `artifacts/zgg`.
 4. The source files are written to `artifacts/.pacrunner-build/zgg/p0-cpu/programs/0000`.
 5. The source folder is compiled to generate `libumami_pac.so`.
 
 We will discuss the files in the source folder below.
 
-The SIMD devices build a faster CPU provider: each program becomes one symjit kernel (PacRunner's library of
-the UIR operations in `pacrunner/simd/`, spliced by `codegen/compile_simd.py`), compiled by symjit's JIT for one
-instruction set:
-
-| Device | Machine | Events per kernel call (f64 / split) |
-|---|---|---|
-| `simd-avx2` | x86-64 with AVX2 and FMA | 4 / 8 |
-| `simd-avx512` | x86-64 with AVX-512 (F, DQ) | 8 / 16 |
-| `simd-neon` | aarch64 (Linux, macOS) | 2 / 4 |
-
-`simd` is this machine's: `simd-avx512` where the CPU has AVX-512, else `simd-avx2`, and `simd-neon` on
-aarch64. A SIMD device builds on a machine whose CPU runs it (symjit's JIT compiles the kernels for it), and its
-library checks the CPU when it loads. PacRunner writes the machine code as object files (`pacrunner/simd/elf.py`:
-an ELF object on x86-64, an assembler file on aarch64; the kernels call no functions, so they need no
-relocations) and links them with the UMAMI layer. The values are the `cpu` provider's bit for bit; it needs
-nothing beyond symjit and `cc`.
-
-```python
-provider_simd = a.compile(device="simd")    # PacRunner's SIMD provider on the CPU
-rt_simd = provider_simd.runtime(0)
-print(rt_simd(batch, 0).matrix_element)     # should print [2.43239313e-05], as the cpu provider
-```
-
-`compile(device="simd", precision="split")` (or the device names `simd-split`, `simd-avx2-split`,
-`simd-avx512-split`, `simd-neon-split`) runs each program as two kernels: kernel A in f64 computes what needs
-f64 from the momenta (the forms, `1/k²` of the propagators, the sources' wavefunctions, the wide parts of the
-model kernels: their denominators `k² − M²`), rounded to f32; kernel B computes the rest (vertices, propagators,
-model kernels, amplitudes, the reduction) in f32 at twice the lanes. Kernel B is symjit's f32 twin of its f64
-kernel (`dump(.., "simd-f32")`: the machine code rewritten instruction by instruction, symjit >= 2.29.2);
-`codegen/compile_split.py` splits the program. The matrix element is within about 1e-6 of f64, and 1.2–1.9×
-faster than f64 on x86-64 (more with model kernels and many propagators). The precision's former name, `mixed`,
-is accepted on a SIMD device.
-
-`compile(device="cpu-jit")` is the CPU runner made by symjit instead of the C compiler: the SIMD device's kernel
-of each program (the application of `simd-avx2` on x86-64, of `simd-neon` on aarch64: the same fragments,
-subroutines and chained runs) as symjit's scalar code, one event per kernel call, in the same UMAMI layer. f64,
-the `cpu` provider's bits; it builds where a SIMD device does. It runs fewer instructions than the C runner (no
-generic `vertex()` and its dispatch) but its code is larger: on a Ryzen 9900X it is 0.8× of `cpu` for small
-programs and 1.3× for large ones (`d d~ > z + 5 g`, one flow); on the M4 0.86–0.98× of `cpu`.
+The programs are run by PacRunner's VM, an interpreter of the program's rows written in assembly, on several events
+at a time (8 with AVX-512, 4 with AVX2, 2 with NEON), in f64. `a.compile("cpu", "mixed")` computes part of each program
+in f32 at twice the events: faster, the matrix elements within about 1e-6.
 
 For now, let's continue with generating CUDA providers. 
-PacRunner currently supports two types of GPU backend: `compile(device="cuda")` and `compile(device="cuda_provider")`
-(also called `device="cuda_full"`: everything on the GPU). 
+PacRunner currently supports two types of GPU provider: `compile("cuda")` and `compile("cuda-provider")`
+(everything on the GPU).
 
 The first one is a hybrid provider, where the UMAMI library identifies itself as a "CPU" provider but actually runs CUDA 
 kernels. The second one is a full CUDA provider that identifies itself as "CUDA".
 
-On macOS, `compile(device="metal")` builds the same kind of hybrid provider for an Apple GPU through
-Metal; it always computes in mixed precision (f32 and double-f32), since Metal has no f64. For code
-that runs on both, `compile(device="gpu")` picks `metal` on macOS and `cuda` elsewhere
+On macOS, `compile("metal")` builds the same kind of hybrid provider for an Apple GPU through
+Metal. The GPU builds compute in mixed precision by default; `compile("cuda", "f64")` is the f64 build (Metal has
+no f64). For code that runs on both, `compile("gpu")` picks `metal` on macOS and `cuda` elsewhere
 (`pacrunner/c/metal/PLAN.md`: the Metal runner, its tests and results).
 
-First, the `cuda` option:
+First, `cuda`:
 
 ```python
 import pacrunner
@@ -164,13 +129,13 @@ import pacrunner
 a = pacrunner.Artifact("artifacts/zgg/")    # a pyAmpliCol artifact
 process, momenta = a.validation_points()[0]
 batch = momenta[None, :, :]                 # a batch of one event, in host memory
-provider_cuda = a.compile(device="cuda")    # PacRunner's provider on the GPU, called from the CPU
+provider_cuda = a.compile("cuda")           # PacRunner's provider on the GPU, called from the CPU
 rt_cuda = provider_cuda.runtime()           # a pacrunner.Runtime of its channel 0
 print(rt_cuda(batch, 0).matrix_element)     # should print [2.43239313e-05]
 ```
 
-In this example, only the `device` option is changed. The source folder is now `artifacts/.pacrunner-build/zgg/p0-cuda/programs/0000`
-and has additional files, which will be discussed below. Next, the `cuda_full` option (an alias of `cuda_provider`):
+In this example, only the profile is changed. The source folder is now `artifacts/.pacrunner-build/zgg/p0-cuda/programs/0000`
+and has additional files, which will be discussed below. Next, `cuda-provider`:
 
 ```python
 import pacrunner
@@ -179,50 +144,93 @@ import cupy as cp
 a = pacrunner.Artifact("artifacts/zgg/")    # a pyAmpliCol artifact
 process, momenta = a.validation_points()[0]
 batch = cp.array(momenta[None, :, :])       # a batch of one event, in GPU memory
-provider_gpu = a.compile(device="cuda_full")   # PacRunner's CUDA provider (alias: "cuda_provider")
+provider_gpu = a.compile("cuda-provider")   # PacRunner's CUDA provider
 rt_gpu = provider_gpu.runtime()             # a pacrunner.Runtime of its channel 0, on a CUDA context
 print(rt_gpu(batch, 0).matrix_element)      # should print [2.43239313e-05]
 ```
 
-Note that for `device="cuda_full"`, we need to pass the momenta wrapped in a CuPy array.
+Note that for `cuda-provider`, we need to pass the momenta wrapped in a CuPy array.
 
-## Devices
+## Builds
 
-The `device` option of `Artifact.compile` (and `--device` of `python -m pacrunner.umami`) chooses where
-the matrix elements run. Every device builds UMAMI libraries for MadSpace. All but `cuda_provider`
-identify as CPU providers: MadSpace runs on the CPU and calls them with host memory.
+`compile_umami` builds the UMAMI libraries of a provider. Its keywords say what the build is:
 
-| Device | Alias | Needs | Summary |
+| Keyword | Values | Default | |
 |---|---|---|---|
-| `cpu` | | a C compiler | The program's C, compiled with `cc`; one event per call, f64. The reference build. |
-| `cpu-jit` | | x86-64 with AVX2 and FMA, or aarch64 | The SIMD device's kernel as symjit's scalar code, one event per call; f64, the same bits as `cpu`. |
-| `simd-avx2` | `simd` (x86-64 without AVX-512) | x86-64 with AVX2 and FMA | One symjit SIMD kernel per program, 4 events per call; the same bits as `cpu`. |
-| `simd-avx512` | `simd` (x86-64 with AVX-512) | AVX-512 F and DQ | As `simd-avx2`, 8 events per call. |
-| `simd-neon` | `simd` (aarch64) | aarch64, Linux or macOS | As `simd-avx2`, 2 events per call. |
-| `simd-avx2-split` | `simd-split` (x86-64 without AVX-512) | as `simd-avx2` | The split kernels: kernel A in f64 (4 events), kernel B in f32 (8 events). Faster than `simd-avx2`, matrix elements to about 1e-6. |
-| `simd-avx512-split` | `simd-split` (x86-64 with AVX-512) | as `simd-avx512` | As `simd-avx2-split`, with 8 and 16 events. |
-| `simd-neon-split` | `simd-split` (aarch64) | as `simd-neon` | As `simd-avx2-split`, with 2 and 4 events. |
-| `cuda` | `gpu` (Linux) | an NVIDIA GPU, `nvcc` | The program on the GPU (the UIR interpreter), called from MadSpace's CPU threads: a hybrid provider. |
-| `cuda_provider` | `cuda_full` | an NVIDIA GPU, `nvcc`, MadSpace's CUDA build | A CUDA provider for MadSpace's GPU runtime: everything on the GPU, momenta in GPU memory. MadGraph7 runs need `run.device = ["cuda"]` and `color_accuracy = "lc"`. |
-| `metal` | `gpu` (macOS) | an Apple GPU, macOS | The program on the GPU through Metal, called from the CPU: a hybrid provider, always in mixed precision. |
-| `cuda-straight` | | as `cuda` | As `cuda`, with the program's rows as straight-line code instead of the UIR interpreter's loop: the baseline the interpreter is measured against. The same bits as `cuda`. |
-| `metal-straight` | | as `metal` | As `metal`, with the rows as straight-line code (always mixed precision). |
+| `backend` | `"cpu"`, `"cuda"`, `"metal"`, `"gpu"` (metal on macOS, cuda elsewhere) | `"cpu"` | where the matrix elements are computed |
+| `madspace` | `"cpu"`, `"gpu"` | `"cpu"` | where MadSpace and the caller's arrays are; `"gpu"` with the `cuda` backend only |
+| `vm` | `True`, `False` | `True` | the VM (the UIR interpreter: a loop over the program's rows), or straight-line code |
+| `compiler` | `"asm"`, `"symjit"`, `"cc"` | the fastest | the CPU code's: the assembly VMs, symjit's JIT (straight-line), or C. A GPU build has its own (`"cc"`) |
+| `simd` | `True`, `False`, `"avx2"`, `"avx512"`, `"neon"` | `True` | several events at a time (CPU); `True`: the machine's best instruction set |
+| `precision` | `"f64"`, `"mixed"` | CPU: `"f64"`, GPU: `"mixed"` | mixed: f32 where it suffices, the matrix elements within about 1e-6 |
+| `fused` | `True`, `False` | `True` | fused multiply-adds where the build has them; `False`: the reference bits, for tests |
+| `single` | `True`, `False` | `False` | one library for the whole provider, as the stock one (CPU, straight-line code) |
+| `hierarchical` | a number of rows | 0 | straight-line GPU code as a tree of functions of at most so many calls (0: one function) |
+| `optimize` | `True`, `False` | `True` | `False`: the programs as imported |
 
-The `precision` option is `f64` (the default) on every device except the Metal ones, and also:
+and how it is made:
 
-- `mixed` on the GPU devices: f32 currents (on `metal` and `metal-straight` always: f32 and double-f32, since
-  Metal has no f64);
-- `split` on the SIMD devices: each program as two kernels, one in f64 and one in f32 with twice the
-  lanes. `device="simd-avx2", precision="split"` is the same build as `device="simd-avx2-split"`
-  (the split devices above).
+| Keyword | Contents |
+|---|---|
+| `toolchain` | `{"cc", "cflags", "nvcc", "nvflags", "cuda_arch", "jobs"}`: the compilers, their flags, the programs built at a time |
+| `runtime` | `{"gpu_slots", "gpu_memory"}`: the GPU memory the libraries take |
+| `parameters` | the model's parameters, `{name: value}` (default: the artifact's) |
+| `folder`, `force` | where the libraries go; build again even if the same build is there |
 
-A SIMD device, or `cpu-jit`, builds only on a machine whose CPU has its instruction set: symjit
-compiles the kernels for the CPU it runs on.
+```python
+a.compile_umami()                                              # the fastest CPU build of this machine, f64
+a.compile_umami(precision="mixed", simd="avx2")
+a.compile_umami(backend="cuda", precision="f64", toolchain={"cuda_arch": "sm_90"})
+```
 
-The straight-line GPU devices make one large function of a program's rows. `compile_umami(..., hierarchical=N)`
-(N ≥ 2; 0, the default: off; `--hierarchical N`) splits it into a tree of functions of at most N calls each (leaves of N
-consecutive rows, not inlined on CUDA), which keeps the compiler's work and the stack frame small for long
-programs; the calls and their order are the same, and so are the values.
+An option that is not given is the fastest build's of this machine; a combination that does not exist, or that the machine
+cannot build, is an error, and nothing is changed silently. No environment variable changes a build.
+
+`compile(profile, precision=None, **options)` is `compile_umami` with the keywords a profile stands for. `precision` and
+any other keyword of `compile_umami` replace the profile's: `a.compile("cuda", "f64", toolchain={"cuda_arch": "sm_90"})`.
+
+| Profile | The build | Needs |
+|---|---|---|
+| `cpu`, `cpu-mixed` | the default: the packed assembly VM for the machine's best instruction set (in C where pacrunner has none) | |
+| `vm-avx512`, `vm-avx2`, `vm-neon` | the packed assembly VM, 8, 4 or 2 events at a time (mixed: up to twice that) | AVX-512 F and DQ; AVX2 and FMA; aarch64 |
+| `simd`, `simd-avx512`, `simd-avx2`, `simd-neon` | straight-line code by symjit, one SIMD kernel per program; `simd` the best one | the same |
+| `cpu-scalar`, `cpu-asm`, `cpu-cc` | the VM, one event at a time: the best, in assembly, in C | |
+| `cpu-jit` | straight-line code by symjit, one event at a time | as `simd` |
+| `cpu-straight` | straight-line C | |
+| `cuda`, `cuda-f64` | the VM on an NVIDIA GPU, called from MadSpace's CPU threads: a hybrid provider | `nvcc` |
+| `cuda-provider`, `cuda-provider-f64` | a CUDA provider for MadSpace's GPU runtime: everything on the GPU, momenta in GPU memory. MadGraph7 runs need `run.device = ["cuda"]` and `color_accuracy = "lc"` | `nvcc`, MadSpace's CUDA build |
+| `cuda-straight`, `cuda-straight-f64` | as `cuda`, the program's rows as straight-line code | `nvcc` |
+| `metal`, `metal-straight` | the same on an Apple GPU, always mixed (f32 and double-f32) | macOS |
+| `gpu` | `metal` on macOS, `cuda` elsewhere | |
+
+The `vm-*` and `simd*` profiles also exist with `-mixed`. Every build is a UMAMI library for MadSpace; all but
+`cuda-provider` identify as CPU providers: MadSpace runs on the CPU and calls them with host memory. A SIMD build
+(`vm-*`, `simd*`, `cpu-jit`) is made on a machine whose CPU has its instruction set, and refuses to load on one without.
+
+In f64, with `fused=False`, the straight-line C, the symjit builds and the VMs give the same bits on x86-64 (the assembly
+VMs and the symjit builds have no fused multiply-adds there, so also by default); with fused multiply-adds, and on aarch64, the VMs
+and the C differ within rounding. In mixed precision a SIMD build runs each program as two kernels, one in f64 (the
+propagators' denominators, the sources and what else needs it) and one in f32 at twice the events.
+
+The straight-line GPU builds make one large function of a program's rows. `hierarchical=N` splits it into a tree of
+functions of at most N calls each (leaves of N consecutive rows, not inlined on CUDA), which keeps the compiler's work and
+the stack frame small for long programs; the calls and their order are the same, and so are the values.
+
+`Provider.options` is the build of a provider, and its name is the folder's: `artifacts/.pacrunner-build/<artifact>/p0-cpu`,
+`p0-cuda-f64`, `p0-simd-unfused`, ... A folder is built again when an option, a parameter, the toolchain, pacrunner or symjit
+changes.
+
+**From `device=`** (before 0.10): `compile(device="cpu")`, `precision="split"`, `interpreter=` and `fastmath=` still
+make the builds they made, with a `DeprecationWarning`. The new names for the same builds:
+
+| Before | Now |
+|---|---|
+| `compile(device="cpu")`, with `fastmath=True` | `compile("cpu-straight", fused=False)`, `compile("cpu-straight")` |
+| `compile(device="cpu", interpreter=True)` | `compile("cpu-cc", fused=False)` |
+| `compile(device="simd")`, `device="simd-split"` | `compile("simd")`, `compile("simd-mixed")` |
+| `compile(device="cuda")`, `precision="mixed"` | `compile("cuda-f64", fused=False)`, `compile("cuda")` |
+| `compile(device="cuda_full")` | `compile("cuda-provider-f64", fused=False)` |
+| `compile(FOLDER, ...)` | `compile(..., folder=FOLDER)` |
 
 ## MadMatrix
 
@@ -260,7 +268,7 @@ momenta = np.array([
     [477.42987928, 321.30782545, -315.19950074, 159.21634863]])
 
 batch = momenta[None, :, :]                 # a batch of one event
-provider_cpu = a.compile(device="cpu")      # PacRunner's provider, at the param card's parameters
+provider_cpu = a.compile("cpu")             # PacRunner's provider, at the param card's parameters
 rt_cpu = provider_cpu.runtime()             # a pacrunner.Runtime of its channel 0
 print(rt_cpu(batch, 0).matrix_element)      # should print [2.43239313e-05]
 ```
@@ -274,7 +282,7 @@ out = pacrunner.Output("processes/zgg")
 a = out.subprocess("A1_uux_zgg")
 
 # the matrix elements on the GPU, MadSpace on the CPU: the output's default run card works
-provider_cuda = a.compile(device="cuda")
+provider_cuda = a.compile("cuda")
 print(provider_cuda.run().cross_section)    # should print about 75.3 (pb, ± 0.2: the default card draws a new seed each run)
 ```
 
@@ -285,7 +293,7 @@ seed for each run (`seed = -1`), so the cross section differs from run to run wi
 the survey is faster, so MadGraph7's default `[madnis] enable = "auto"` may train MadNIS where the stock
 run keeps VEGAS: to compare with a stock run of the same seed, also set `enable = false` under `[madnis]`.
 
-We can do an end-to-end GPU run by passing `device="cuda_full"` (or its alias `"cuda_provider"`),
+We can do an end-to-end GPU run with the profile `cuda-provider`,
 assuming Madspace is built for CUDA ([Installation](#installation), step 3). MadSpace then runs on the GPU too, which needs the run card's
 `device = ["cuda"]`, and leading colour (`color_accuracy = "lc"`): the full-colour correction is a CPU
 library. Hence the second output:
@@ -304,7 +312,7 @@ card.write_text(text)
 
 out = pacrunner.Output("processes/zgg_gpu")
 a = out.subprocess("A1_uux_zgg")
-provider_gpu = a.compile(device="cuda_full")    # alias of "cuda_provider"
+provider_gpu = a.compile("cuda-provider")
 print(provider_gpu.run().cross_section)    # should print about 94.4 (pb, ± 0.2: leading colour, so above the full-colour 75.3)
 ```
 
@@ -327,8 +335,8 @@ or from Python:
 ```python
 import pacrunner
 
-pacrunner.replace_lib("processes/zgg")   # device=None, precision=None, param_card=None,
-                                         # parameters=None ({name: value}), force=False
+pacrunner.replace_lib("processes/zgg")   # profile=None, precision=None, param_card=None, parameters=None
+                                         # ({name: value}), force=False, and compile_umami's keywords
 pacrunner.restore_lib("processes/zgg")
 ```
 
@@ -358,20 +366,19 @@ stock library.
 
 Notes:
 
-- Devices: `cpu`, `cpu-jit` and the SIMD devices, f64 or split. The default is the fastest CPU build:
-  `simd` (this machine's SIMD device) in split precision, or `cpu` on a machine with none. A precision
-  not given is `split` on a SIMD device and `f64` on `cpu` and `cpu-jit`. The GPU devices run through
-  `Provider.run` (above).
-- `simd` is the building machine's best instruction set (`simd-avx512` where the CPU has AVX-512). The
-  library runs only on CPUs with that instruction set: elsewhere it refuses to load and MadGraph7 stops.
-  Replace the library on the machines that run the events, or name the device (`--device simd-avx2`).
-- Running `replace_lib` again (another device, `--force`) keeps the stock bundle saved the first time.
+- Builds: the CPU's straight-line ones, with the profiles and keywords of `compile` (`--profile`, `--precision`, `--simd`,
+  ...) and `single=True`. The default is the machine's fastest: symjit's SIMD kernels in f64 (`--precision mixed`: the
+  split kernels), or C on a machine with none. The VMs and the GPU builds run through `Provider.run` (above).
+- The default is the building machine's best instruction set (AVX-512 where the CPU has it). The library runs only on
+  CPUs with it: elsewhere it refuses to load and MadGraph7 stops. Replace the library on the machines that run the
+  events, or name the instruction set (`--simd avx2`).
+- Running `replace_lib` again (another build, `--force`) keeps the stock bundle saved the first time.
   If the artifact is generated again, so that `API/umami` is a stock bundle once more, the next
   `replace_lib` saves the new one.
 - The library is built at the model parameters of the output's `Cards/param_card.dat` (`--param-card`
   for another card; outside an output, the artifact's defaults) and refuses other values. After you
   change the param card, run `--replace-lib` again.
-- The results are the per-program libraries' bit for bit, and so the stock library's. The one exception
+- In f64 (`cpu-straight` with `--no-fused`) the results are the per-program libraries' bit for bit, and so the stock library's. The one exception
   is the helicity sum (a call with neither a helicity index nor a drawn helicity), which agrees with the
   stock library's to about 2e-16. On gg > ggg and pp > jjj (full colour, seed 7), the runs give the
   same events (flavours, colours and helicities) as the stock runs, with cross sections equal to about
@@ -382,8 +389,7 @@ Notes:
   however the batch is grouped. The per-program route (`Provider.run`) differs there: MadSpace splits each
   batch by flavour, which reassigns the random numbers, so a multi-flavour process (p p > j j j) draws
   other helicities, with the same momenta, flavours and weights.
-- `umami_libraries(..., single=True)` (`python -m pacrunner.umami ... --single`) and
-  `Artifact.compile(..., single=True)` build a single library on its own; `Provider` runs it like any
+- `Artifact.compile(..., single=True)` (`python -m pacrunner.umami ... --single`) builds a single library on its own; `Provider` runs it like any
   other build.
 
 **Speed and size**: against the per-program libraries (`Provider.run`) on the five benchmark processes
@@ -400,10 +406,14 @@ together, which repeat the UMAMI layer in every program:
 | `u u~ > z g g g g` | 1 | 95.7 / 44.5 / 45.3 | 16.7 / 16.5 | 0.17 / 0.17 |
 
 Ryzen 9 9900X, 24 threads, pacrunner c28c567, MadGraph7 2079d93; the M4 (`simd-neon`) shows the same, up
-to 7% shorter (`p p > z j j`). The scripts: `bench/` (the `single-<device>` variants). pyAmpliCol's stock
+to 7% shorter (`p p > z j j`). The scripts: `bench/` (the suite `single`). pyAmpliCol's stock
 library is about 50 MB.
 
 ## Benchmarks
+
+The tables of this section were measured before 0.10 (f64 unless noted, no fused multiply-adds in f64). Their modes are
+now: `cpu`: `cpu-straight`; `simd`: `simd`; `gpu`: `cuda-f64`, `cuda` (mixed), `metal`; `cuda_full`: `cuda-provider-f64`,
+`cuda-provider` (mixed).
 
 The scripts that measure these are in [`bench/`](https://github.com/shahriariravanian/pacrunner/blob/main/bench/README.md): `bench/bench_full.sh` (every CPU, SIMD
 and GPU variant this machine runs) and `bench/bench_cpu.sh` (without the GPU), on five processes.
@@ -492,8 +502,7 @@ capture.json`; the format is its `docs/reference/recurrence-export.md`).
 With `interpreter=True`, `runner.c` holds the program as data (the encoded words, sources first, the
 edge table and the tables they index, as one `uir_program`) and includes `uirvm.c`, the UIR
 interpreter, copied next to it with `uirvm.h`. `run()`, `runner.h` and the values are the same, bit
-for bit. The straight-line C is the CPU runner (about twice as fast); the interpreter is the GPU's,
-and its CPU build is its test. The interpreter reads each row's fields straight from its word (the
+for bit. The interpreter is the GPU's program and the CPU VMs' (which run the same data in assembly). The interpreter reads each row's fields straight from its word (the
 `UIR_` macros of `uirvm.h`) and takes one-word rows only: a program with a wide row (an index beyond
 the one-word fields) is refused.
 
@@ -503,7 +512,7 @@ one thread each, momenta and outputs point by point on the host. Every function 
 and the kernels is then a device function too (`PAC_FN`), and the tables are `__device__` data
 (`UIR_DATA`). The outputs are the CPU build's bit for bit (`--fmad=false`, as `-ffp-contract=off`).
 
-With `UIR_STRAIGHT` (devices `cuda-straight`, `metal-straight`), the interpreter's `runner.c` (or
+With `UIR_STRAIGHT` (the profiles `cuda-straight`, `metal-straight`), the interpreter's `runner.c` (or
 `runner.metal`) also defines `uir_straight_rows`, the rows as straight-line calls with constant operands
 (`uirstraight.c`, `uirstraight.metal`, generated by `codegen/compile_straight.py`), which `uir_rows` runs
 instead of its fetch-decode-dispatch loop. The helpers are the interpreter's rows, so the values are the
@@ -512,12 +521,19 @@ interpreter's bit for bit.
 ## Building libraries directly
 
 `Artifact.compile` and `SubProcess.compile` export the programs and build the libraries for you. To
-build from a recurrence export you already have, call `pacrunner.umami.umami_libraries`, or run it
-from the command line (e.g. from another Python, such as MadGraph7's):
+build from a recurrence export you already have, call `pacrunner.umami.build_libraries`, or run it
+from the command line (e.g. from another Python, such as MadGraph7's), with `compile`'s options as flags:
+
+```python
+from pacrunner import umami
+
+umami.build_libraries("export.json", "ARTIFACT/API/umami/metadata.json", "OUT",
+                      umami.resolve_options(backend="cuda"), tools=umami.Tools(cuda_arch="sm_90"))
+```
 
 ```sh
-python -m pacrunner.umami EXPORT.json ARTIFACT/API/umami/metadata.json OUT --device cpu
-python -m pacrunner.umami EXPORT.json METADATA OUT --device cuda_provider --precision mixed --cuda-arch sm_90
+python -m pacrunner.umami EXPORT.json ARTIFACT/API/umami/metadata.json OUT                  # the profile cpu
+python -m pacrunner.umami EXPORT.json METADATA OUT --profile cuda-provider --cuda-arch sm_90
 ```
 
 `OUT/umami_pac.json` then lists the libraries and each channel's flavours, for MadSpace;
@@ -559,14 +575,11 @@ Symbolica (pyAmpliCol) needs a writable `XDG_RUNTIME_DIR`. The scripts in `test/
 `umami_check_gpu.py`, `test_libraries.py`, `mg7_run.py`, ...) compare built libraries against
 pyAmpliCol's stock ones through MadSpace; each says how to run it.
 
-The C must be built with `-ffp-contract=off` (nvcc: `--fmad=false`): the values are bit for bit only
-without contracted multiply-adds.
+The goldens' C is built with `-ffp-contract=off` (nvcc: `--fmad=false`): the values are bit for bit only
+without contracted multiply-adds, so the tests that compare bits build with `fused=False`.
 
 The UMAMI libraries' C flags default to `umami.default_cflags()`: on an x86-64 machine at level
 x86-64-v3 (AVX2, FMA, BMI2), `-O3 -march=x86-64-v3 -flto=auto`, each part kept only if the compiler
-takes it; elsewhere `-O3`. `-ffp-contract=off` is always added, so the values are those of any other
-flags, bit for bit. A library built for x86-64-v3 refuses to initialize (with a message) on a CPU without
-it: build it on the machine that runs it, or give `cflags` (`--cflags`) explicitly.
-`fastmath = True` (`--fastmath`, `Artifact.compile(fastmath=True)`) compiles the C with
-`-ffp-contract=fast` instead: fused multiply-adds, a few % faster on the CPU, the values within rounding
-of the others but not the same bits (`"fastmath": true` in `umami_pac.json`).
+takes it; elsewhere `-O3`. A library built for x86-64-v3 refuses to initialize (with a message) on a CPU without
+it: build it on the machine that runs it, or give `toolchain={"cflags": ...}` (`--cflags`) explicitly. `fused` adds
+`-ffp-contract=fast` for the C builds, `-ffp-contract=off` otherwise.

@@ -252,7 +252,7 @@ class Replace(unittest.TestCase):
         self.stock = tree(self.artifact / "API" / "umami")
         self.calls = []
 
-        def compile_umami(a, folder=None, parameters=None, force=False, **options):
+        def compile_umami(a, folder=None, parameters=None, force=False, toolchain=None, optimize=True, **options):
             o = _options.resolve_options(**options)
             (device, precision) = _options.former_names(o)
             self.calls.append((a.provider, Path(folder), device, precision, parameters, o.single))
@@ -274,7 +274,7 @@ class Replace(unittest.TestCase):
         stale = self.artifact.parent / ".pyamplicol-api-build" / "gg_3g" / "umami" / "libumami.so"
         stale.parent.mkdir(parents=True)
         stale.write_bytes(b"the stock library, built before")
-        (r,) = replace_lib(self.artifact, device="cpu")
+        (r,) = replace_lib(self.artifact, "cpu-straight")
         self.assertEqual(self.calls, [("p0", umami / "pacrunner" / "p0", "cpu", "f64", None, True)])
         self.assertEqual(r["removed"], [str(stale)])
         self.assertTrue(_replace.replaced(self.artifact))
@@ -282,7 +282,7 @@ class Replace(unittest.TestCase):
         self.assertEqual(sorted(f.name for f in umami.iterdir()), ["Makefile", "metadata.json", "pacrunner"])
         self.assertEqual((umami / "metadata.json").read_bytes(), self.stock["metadata.json"])
         mark = json.loads((umami / "pacrunner" / "replace.json").read_text())
-        self.assertEqual((mark["device"], mark["providers"]["p0"]["library"]), ("cpu", "libumami.so"))
+        self.assertEqual((mark["options"]["compiler"], mark["providers"]["p0"]["library"]), ("cc", "libumami.so"))
         # the Makefile: `make shared` as MadGraph7 runs it, and with the default BUILD_DIR
         build = Path(self.tmp.name) / "build"
         subprocess.run(["make", "-s", "-C", str(umami), "shared", f"BUILD_DIR={build}", "RUSTICOL_CONFIG=unused"],
@@ -295,7 +295,7 @@ class Replace(unittest.TestCase):
         self.assertEqual(a.stock_umami, self.artifact / "API" / "umami.stock")
         self.assertEqual(a.stock_library_path.parent.name, "umami.stock")
         # again (another device): the stock bundle stays as it was
-        (r,) = replace_lib(self.artifact, device="cpu-jit" if DEVICES else "cpu", force=True)
+        (r,) = replace_lib(self.artifact, "cpu-jit" if DEVICES else "cpu-straight", force=True)
         self.assertEqual(r["removed"], [str(stale)])   # the first library's copy
         self.assertEqual(tree(self.artifact / "API" / "umami.stock"), self.stock)
         subprocess.run(["make", "-s", "-C", str(umami), "shared"], check=True)
@@ -309,32 +309,37 @@ class Replace(unittest.TestCase):
 
     def test_defaults(self):
         from pacrunner import replace_lib
-        from pacrunner._replace import default_target
-        best = _env.simd_device()
-        self.assertEqual(default_target(), (best, "split") if best else ("cpu", "f64"))
-        self.assertEqual(default_target("cpu"), ("cpu", "f64"))
-        if best:
-            self.assertEqual(default_target("simd"), (best, "split"))
-            self.assertEqual(default_target("simd", "f64"), (best, "f64"))
-            self.assertEqual(default_target("simd-avx2"), ("simd-avx2", "split"))
-            self.assertEqual(default_target("cpu-jit"), ("cpu-jit", "f64"))
         (r,) = replace_lib(self.artifact)
-        self.assertEqual((r["device"], r["precision"]), default_target())
-        self.assertEqual(self.calls[0][2:4], default_target())
+        best = _options.resolve(single=True)   # the machine's SIMD kernels, or C: straight-line, f64
+        self.assertEqual((best.vm, best.precision, best.compiler), (False, "f64", "symjit" if DEVICES else "cc"))
+        self.assertEqual((r["build"], r["precision"]), (best.name, "f64"))
+        mark = json.loads((self.artifact / "API" / "umami" / "pacrunner" / "replace.json").read_text())
+        self.assertEqual(mark["options"], best.as_dict())
+        self.assertEqual(self.calls[-1][2:4], _options.former_names(best))
+        replace_lib(self.artifact, "cpu-straight", fused=False)
+        self.assertEqual(self.calls[-1][2:4], ("cpu", "f64"))
+        if DEVICES:
+            replace_lib(self.artifact, precision="mixed")
+            self.assertEqual(self.calls[-1][2:4], (_env.simd_device(), "split"))
+            for (device, precision) in (("simd", "split"), ("cpu-jit", "f64")):   # the former argument, its defaults
+                with self.assertWarns(DeprecationWarning) as w:
+                    replace_lib(self.artifact, device=device)
+                self.assertEqual(w.filename, __file__)
+                self.assertEqual(self.calls[-1][2:4], (_env.device_name(device), precision))
 
     def test_generated_again(self):
         """a replacement keeps the stock bundle once; after the artifact's bundle is generated again (a stock
         API/umami), the next replacement keeps the new one"""
         from pacrunner import replace_lib, restore_lib
         umami, stock = self.artifact / "API" / "umami", self.artifact / "API" / "umami.stock"
-        replace_lib(self.artifact, device="cpu")
-        replace_lib(self.artifact, device="cpu", force=True)
+        replace_lib(self.artifact, "cpu-straight")
+        replace_lib(self.artifact, "cpu-straight", force=True)
         self.assertEqual(tree(stock), self.stock)                     # the second kept it as it was
         shutil.rmtree(umami)                                          # generated again: a newer stock bundle
         shutil.copytree(stock, umami)
         (umami / "umami.c").write_text("/* generated again */\n")
         newer = tree(umami)
-        replace_lib(self.artifact, device="cpu")
+        replace_lib(self.artifact, "cpu-straight")
         self.assertEqual(tree(stock), newer)
         self.assertEqual(sorted(f.name for f in umami.iterdir()), ["Makefile", "metadata.json", "pacrunner"])
         restore_lib(self.artifact)
@@ -343,7 +348,11 @@ class Replace(unittest.TestCase):
     def test_refusals(self):
         from pacrunner import replace_lib
         with self.assertRaises(_env.PacRunnerError):
-            replace_lib(self.artifact, device="cuda")
+            replace_lib(self.artifact, "cuda")
+        with self.assertRaisesRegex(_env.PacRunnerError, "single"):
+            replace_lib(self.artifact, single=False)
+        with self.assertRaises(_env.PacRunnerError):   # no VM in a single library
+            replace_lib(self.artifact, "cpu-cc")
         with self.assertRaises(_env.PacRunnerError):   # a param card outside an mg7 output
             replace_lib(self.artifact, param_card=str(self.artifact / "artifact.json"))
         with self.assertRaises(_env.PacRunnerError):
@@ -352,6 +361,8 @@ class Replace(unittest.TestCase):
 
     def test_command_line(self):
         from pacrunner.__main__ import main
+        self.assertEqual(main(["--replace-lib", str(self.artifact), "--profile", "cpu-straight", "--no-fused", "--cc", "cc"]), 0)
+        self.assertEqual(self.calls[-1][2:4], ("cpu", "f64"))
         self.assertEqual(main(["--replace-lib", str(self.artifact)]), 0)
         self.assertTrue((self.artifact / "API" / "umami.stock").is_dir())
         self.assertEqual(main(["--restore-lib", str(self.artifact)]), 0)

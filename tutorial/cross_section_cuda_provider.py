@@ -11,5 +11,5 @@ card.write_text(text)
 
 out = pacrunner.Output("processes/zgg_gpu")
 a = out.subprocess("A1_uux_zgg")
-provider_gpu = a.compile(device="cuda_full")    # alias of "cuda_provider"
+provider_gpu = a.compile("cuda-provider")
 print(provider_gpu.run().cross_section)    # should print about 94.4 (pb, ± 0.2: leading colour, so above the full-colour 75.3)

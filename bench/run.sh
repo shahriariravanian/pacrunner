@@ -1,5 +1,5 @@
 #!/bin/bash
-# run.sh SUITE [PACRUNNER [TAG]] [-- bench.py options]: bench.py's suite (full or cpu) with pacrunner from PACRUNNER
+# run.sh SUITE [PACRUNNER [TAG]] [-- bench.py options]: bench.py's suite (full, cpu or single) with pacrunner from PACRUNNER
 # (default: this repository), a git checkout (its HEAD, copied by git archive to WORK/pacrunner-<commit>/, so
 # that a run names one commit) or a copied tree with a COMMIT file. Logs in WORK/logs/<suite>-<commit>[-TAG]/
 # (machine.txt, bench.out, summary.txt). bench_full.sh and bench_cpu.sh call this.
@@ -7,7 +7,7 @@
 # Environment:
 #   WORK    the working folder (default ~/pacrunner-bench)
 #   BENCH   the outputs, NAME and NAME_gpu (default WORK/outputs: make_outputs.sh)
-#   MG7     MadGraph7 with MadSpace (madspace/install-cuda for cuda-full); default PACRUNNER_MADGRAPH7
+#   MG7     MadGraph7 with MadSpace (madspace/install-cuda for cuda-provider); default PACRUNNER_MADGRAPH7
 #   RUNPY   the outputs' python, MadGraph7's (default python3)
 #   PY      the python that builds PacRunner's libraries (default RUNPY)
 #   SYMJIT  a symjit Python package folder to put first on PYTHONPATH (default: the installed symjit)
@@ -15,7 +15,7 @@
 # Symbolica (pyAmpliCol) needs a writable XDG_RUNTIME_DIR.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-SUITE=${1:?SUITE (full or cpu)}; shift
+SUITE=${1:?SUITE (full, cpu or single)}; shift
 SRC=$(dirname "$HERE"); TAG=
 if [ $# -gt 0 ] && [ "$1" != "--" ]; then SRC=$(realpath "$1"); shift; fi
 if [ $# -gt 0 ] && [ "$1" != "--" ]; then TAG=$1; shift; fi

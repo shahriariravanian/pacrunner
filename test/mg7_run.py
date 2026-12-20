@@ -3,30 +3,27 @@ changing MadGraph7: the AmplicolSubprocess class is replaced, in this process on
 loads the libraries of umami_libraries (one per program, flavour 0) and lets MadSpace split each
 batch by flavour (one DifferentialCrossSection per library of the UMAMI channel).
 
-  python mg7_run.py prepare OUTPUT [--device cpu|cpu-jit|simd-avx2|simd-avx512|simd-neon|simd|cuda|cuda_provider|metal]
-                                   [--precision f64|mixed|split] [--python PYTHON]
-      the recurrence export of every SubProcesses/*/lc artifact and, per UMAMI provider, the
-      libraries in OUTPUT/lib/pacrunner[-<build>]/<name>_<provider>/umami_pac.json, <build> the device and
-      its precision (python -m pacrunner.umami --target: simd-avx512-split, cuda-mixed, ...; metal: macOS,
-      always mixed f32/df64; its libraries are CPU providers, run with run.device = ["cpu"]; the SIMD
-      devices: one symjit kernel per program for AVX2, AVX-512 or NEON, simd this machine's, precision
-      split the f64 + f32 kernels, also as a device name: --device simd-neon-split; cpu-jit: the SIMD device's
-      kernel as symjit's scalar code, the cpu runner's bits)
-  python mg7_run.py run OUTPUT [--device cpu|<build>|simd|simd-split|stock] [generate_events arguments, default -f]
+  python mg7_run.py prepare OUTPUT [BUILD] [--python PYTHON]
+      the recurrence export of every SubProcesses/*/lc artifact and, per UMAMI provider, the libraries in
+      OUTPUT/lib/pacrunner-<build>/<name>_<provider>/umami_pac.json. BUILD: compile's options as flags (--profile cpu, the
+      default, simd, cuda, cuda-provider, metal, ..., --precision, --no-fused: `python -m pacrunner.umami --help`);
+      <build> is their name (cpu, simd-avx2-mixed, cuda-f64-unfused, ...; `--target` prints it)
+  python mg7_run.py run OUTPUT [BUILD | --stock] [generate_events arguments, default -f]
       bin/generate_events with the replaced subprocess class (stock libraries still built: the
       full-colour pass keeps the stock ratio library); PAC_UMAMI_TIMER=LOG times every call of the
-      PacRunner libraries (test/umami_timer.c). --device stock: MadGraph7's own subprocess class
+      PacRunner libraries (test/umami_timer.c). --stock: MadGraph7's own subprocess class
       and stock libraries, only (with PAC_UMAMI_TIMER) the stock library and the full-colour ratio
       library behind the timer, as "stock:<library>" and "ratio:<library>" lines (a wall-clock run
       should be bin/generate_events itself: the timer costs time on many small calls)
 
 Run with the python of the output (the shebang of OUTPUT/bin/generate_events). The provider
-libraries (prepare --device cuda_provider) run in MadSpace's GPU runtime: run.device = ["cuda"] in
+libraries (prepare --profile cuda-provider) run in MadSpace's GPU runtime: run.device = ["cuda"] in
 the run card, color_accuracy = "lc", and a CUDA build of MadSpace in MadGraph7's
 madspace/install-cuda. The full-colour
 pass gets MadSpace's matrix_element_flavor, the remapped flavour: with several flavours per UMAMI
 channel only color_accuracy = "lc" is right for now (checked below)."""
 
+import argparse
 import json
 import os
 import re
@@ -34,6 +31,9 @@ import subprocess
 import sys
 
 PACRUNNER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PACRUNNER)
+from pacrunner import _options  # noqa: E402  (no numpy, no symjit: MadGraph7's python may have neither)
+
 # the python that builds the libraries (pacrunner and symjit >= 2.30): PACRUNNER_PYTHON, else this one
 PYTHON = os.environ.get("PACRUNNER_PYTHON", sys.executable)
 
@@ -52,11 +52,10 @@ def provider_metadata(lc):
     return [(p.get("id", p.get("provider")), os.path.join(root, p["metadata"])) for p in index["providers"]]
 
 
-def table_dir(output, me_path, device="cpu"):
-    """lib/libamplicol_<name>_<provider>.so -> lib/pacrunner/<name>_<provider> (cpu) or
-    lib/pacrunner-<device>/<name>_<provider>"""
+def table_dir(output, me_path, build):
+    """lib/libamplicol_<name>_<provider>.so -> lib/pacrunner-<build>/<name>_<provider>"""
     stem = re.fullmatch(r"libamplicol_(.*)\.so", os.path.basename(me_path)).group(1)
-    return os.path.join(output, "lib", "pacrunner" if device == "cpu" else f"pacrunner-{device}", stem)
+    return os.path.join(output, "lib", f"pacrunner-{build}", stem)
 
 
 def card_parameters(output, references):
@@ -75,29 +74,16 @@ def card_parameters(output, references):
 
 
 def python_build(python=PYTHON):
-    """umami_libraries in a python process (python -m pacrunner.umami, this repository first on its
-    path): (export, metadata, dir, device, precision) -> None"""
+    """build_libraries in a python process (python -m pacrunner.umami, this repository first on its
+    path): (export, metadata, dir, options) -> None"""
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (PACRUNNER, os.environ.get("PYTHONPATH")) if p))
-    return lambda export, metadata, dir_, device, precision: subprocess.check_call(
-        [python, "-m", "pacrunner.umami", export, metadata, dir_, "--device", device, "--precision", precision, "--quiet"],
-        env=env)
+    return lambda export, metadata, dir_, options: subprocess.check_call(
+        [python, "-m", "pacrunner.umami", export, metadata, dir_, *_options.arguments(options), "--quiet"], env=env)
 
 
-def build_name(device="cpu", precision="f64", python=PYTHON):
-    """the folder name of a build (pacrunner's _env.library_name, through `python`): the device's own
-    name and its precision unless f64; a name may carry its precision (cuda-mixed, simd-split)"""
-    for p in ("mixed", "split"):
-        if device.endswith("-" + p) and precision == "f64":
-            device, precision = device[:-len(p) - 1], p
-    if device in ("cpu", "stock"):
-        return device
-    return subprocess.check_output([python, "-m", "pacrunner.umami", "--target", "--device", device, "--precision",
-                                    precision], text=True).strip()
-
-
-def prepare(output, device="cpu", python=PYTHON, precision="f64", build=None):
+def prepare(output, options, python=PYTHON, build=None):
     """The recurrence export and the PacRunner libraries of every [amplicol] provider of `output`;
-    `build(export, metadata, dir, device, precision)` runs umami_libraries (default: a python
+    `options` the build (BuildOptions); `build(export, metadata, dir, options)` makes them (default: a python
     process, python_build). Returns the libraries' folders."""
     build = build or python_build(python)
     folders = []
@@ -112,7 +98,7 @@ def prepare(output, device="cpu", python=PYTHON, precision="f64", build=None):
         lc = os.path.join(output, entry["artifact"])
         jobs.setdefault(entry["me_path"], (lc, entry["parameters"]))
     for me_path, (lc, references) in sorted(jobs.items()):
-        dir_ = table_dir(output, me_path, build_name(device, precision, python))
+        dir_ = table_dir(output, me_path, options.name)
         os.makedirs(dir_, exist_ok=True)
         # resolved with the values mg7 gives umami_set_parameter (amplicol_parameters): the param
         # card's, which differ from the model defaults in the last digits
@@ -127,7 +113,7 @@ def prepare(output, device="cpu", python=PYTHON, precision="f64", build=None):
         match = [m for pid, m in providers if pid is None or stem.endswith("_" + str(pid))]
         if len(match) != 1:
             raise RuntimeError(f"{me_path}: no single provider metadata among {providers}")
-        build(export, match[0], dir_, device, precision)
+        build(export, match[0], dir_, options)
         folders.append(dir_)
     return folders
 
@@ -161,7 +147,7 @@ def install_stock(output):
         mp.AmplicolSubprocess = TimedStock
 
 
-def install(output, device="cpu"):
+def install(output, options):
     """Replace AmplicolSubprocess (in madgraph_process, which instantiates it) by PacSubprocess."""
     import madspace as ms
     import madgraph.mg7.madgraph_process as mp
@@ -174,12 +160,12 @@ def install(output, device="cpu"):
             library), with our libraries instead of the stock one (not loaded); on a CUDA device (the
             provider libraries) LC only, the stock ratio library being a CPU one."""
             process = self.process
-            dir_ = table_dir(output, self.meta["me_path"], device)
+            dir_ = table_dir(output, self.meta["me_path"], options.name)
             table = json.load(open(os.path.join(dir_, "umami_pac.json")))
-            provider = table["device"] == "cuda_provider"
+            provider = options.madspace == "gpu"
             want = "cuda" if provider else "cpu"
             if any(d != want for d in process.device_types):
-                raise RuntimeError(f"PacRunner libraries of device {table['device']} ({dir_}) need run.device = "
+                raise RuntimeError(f"PacRunner's {options.name} libraries ({dir_}) need run.device = "
                                    f"[\"{want}\"], not {process.run_card['run']['device']}")
             lc = process.run_card["amplicol"]["color_accuracy"] == "lc"
             if provider and not lc:
@@ -249,34 +235,47 @@ def install(output, device="cpu"):
     mp.AmplicolSubprocess = PacSubprocess
 
 
-def run(output, args, device="cpu"):
+def run(output, args, options=None):
+    """generate_events on the libraries of the build `options` (None: the stock ones)"""
     output = os.path.abspath(output)
     sys.path.append(mg5_dir(output))
     from madgraph.mg7 import bootstrap
     bootstrap.ensure_madspace(interactive=False)  # MadGraph7's madspace first on sys.path
-    build = "stock" if device == "stock" else build_name(device)   # an alias resolved: cuda_full is cuda_provider
-    if build.startswith("cuda_provider"):
+    if options is not None and options.madspace == "gpu":
         # MadSpace built with CUDA (ENABLE_CUDA) beside the CPU build: madspace/install-cuda
         cuda = os.path.join(mg5_dir(output), "madspace", "install-cuda")
         if not os.path.isdir(os.path.join(cuda, "madspace")):
-            sys.exit(f"--device {device} needs a CUDA build of MadSpace in {cuda}")
+            sys.exit(f"{options.name} needs a CUDA build of MadSpace in {cuda}")
         sys.path.insert(0, cuda)
-    install_stock(output) if device == "stock" else install(output, build)
+    install_stock(output) if options is None else install(output, options)
     from madgraph.mg7.launch import main
     os.chdir(output)
     sys.argv = [os.path.join(output, "bin", "generate_events")] + (args or ["-f"])
     main()
 
 
-if __name__ == "__main__":
-    command, output, *rest = sys.argv[1:]
-    if command == "prepare":
-        opts = dict(zip(rest[::2], rest[1::2]))
-        prepare(output, opts.get("--device", "cpu"), opts.get("--python", PYTHON), opts.get("--precision", "f64"))
-    elif command == "run":
-        device = "cpu"
-        if rest[:1] == ["--device"]:
-            device, rest = rest[1], rest[2:]
-        run(output, rest, device)
+def command_line(argv):
+    ap = argparse.ArgumentParser(prog="mg7_run.py", allow_abbrev=False, description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=("prepare", "run"))
+    ap.add_argument("output")
+    ap.add_argument("--python", default=PYTHON, help="prepare: the python that builds the libraries (PACRUNNER_PYTHON)")
+    ap.add_argument("--stock", action="store_true", help="run: the stock libraries")
+    _options.add_arguments(ap)
+    a, rest = ap.parse_known_args(argv)
+    if rest and a.command == "prepare":
+        ap.error(f"unknown arguments {' '.join(rest)}")
+    try:
+        options = None if a.stock else _options.resolve_options(**_options.build_options(a))
+    except _options.PacRunnerError as e:
+        ap.error(str(e))
+    if a.command == "run":
+        run(a.output, rest, options)
+    elif a.stock:
+        ap.error("prepare --stock: MadGraph7 builds the stock libraries")
     else:
-        sys.exit(__doc__)
+        prepare(a.output, options, a.python)
+
+
+if __name__ == "__main__":
+    command_line(sys.argv[1:])

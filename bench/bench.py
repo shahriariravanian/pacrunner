@@ -2,32 +2,30 @@
 benchmark processes (MadGraph7 outputs, 100k events, all threads, 64k batches: make_outputs.sh). Usually
 run through bench_full.sh or bench_cpu.sh (run.sh), which set the paths and write the summary.
 
-  python bench.py --suite full|cpu --bench DIR --logs DIR --pacrunner DIR --runpy PYTHON --python PYTHON
+  python bench.py --suite full|cpu|single --bench DIR --logs DIR --pacrunner DIR --runpy PYTHON --python PYTHON
                   [--names a,b] [--variants v,w] [--repeats 3] [--skip-prepare] [--list]
 
-Variants (the suite "cpu" is "full" without the GPU ones; a variant runs where the machine has it):
+A variant is a profile of pacrunner (pacrunner/_options.py: PROFILES), with -unfused for fused=False (the reference
+bits); it runs where the machine has it. The suites ("cpu": "full" without the GPUs; any other variant: --variants):
 
   stock                 the output's stock pyAmpliCol library (bin/generate_events)
-  cpu                   PacRunner's C runner, f64
-  cpu-jit               the CPU runner made by symjit: the SIMD kernel's application as symjit's scalar code, f64
-                        (cpu's bits; where a SIMD device builds)
-  simd-avx2, simd-neon  one symjit SIMD kernel per program (AVX2 on x86-64, NEON on aarch64), f64
-  simd-split-avx2, simd-split-neon   the split kernels (f64 kernel A, f32 kernel B)
-  simd-avx512, simd-split-avx512     the same with AVX-512 (x86-64 CPUs that have it)
-  cuda-f64, cuda-mixed  CUDA libraries, MadSpace on the CPU (the GPU shared by its threads)
-  metal-mixed           Metal libraries (macOS: mixed f32/df64), MadSpace on the CPU
-  cuda-straight-f64, cuda-straight-mixed, metal-straight-mixed   the same GPU builds with the program's rows as
-                        straight-line code instead of the UIR interpreter's loop (the baseline)
-  cuda-full-f64, cuda-full-mixed     everything on the GPU (pacrunner device cuda_full, MadSpace's GPU runtime):
-                        on NAME_gpu, a copy of the output with run.device = ["cuda"], made here when missing;
-                        leading colour only (no full-colour process)
-  single-<v>            for v = cpu, cpu-jit and the SIMD variants: PacRunner's single library in place of the
-                        stock one (python -m pacrunner --replace-lib), run as the output's own generate_events,
-                        on NAME_single-<v>, a copy of the output made here when missing
+  cpu-straight-unfused  PacRunner's straight-line C, the reference bits; cpu-straight: the same with fused multiply-adds
+  cpu-jit               straight-line code by symjit, one event at a time (the reference bits)
+  simd-<isa>, simd-<isa>-mixed   one symjit SIMD kernel per program (avx2, avx512, neon); mixed: an f64 and an f32 kernel
+  cpu-cc, cpu-asm       the VM (the UIR interpreter), one event at a time: in C, and in assembly
+  vm-<isa>, vm-<isa>-mixed       the packed assembly VM; the best <isa> of the machine is the profile "cpu", the default
+  cuda-f64, cuda        CUDA libraries (the VM), f64 and mixed, MadSpace on the CPU (the GPU shared by its threads)
+  cuda-straight-f64, cuda-straight     the same with the program's rows as straight-line code
+  cuda-provider-f64, cuda-provider     everything on the GPU (MadSpace's GPU runtime): on NAME_gpu, a copy of the output
+                        with run.device = ["cuda"], made here when missing; leading colour only (no full-colour process)
+  metal, metal-straight Metal libraries (macOS: mixed f32/df64), MadSpace on the CPU
+  single-<v>            (suite "single") v a straight-line CPU variant: PacRunner's single library in place of the
+                        stock one (python -m pacrunner --replace-lib), run as the output's own generate_events, on
+                        NAME_single-<v>, a copy of the output made here when missing
 
 Passes: A (wall) REPEATS runs of every variant, uninstrumented; B (timer) one run each with PAC_UMAMI_TIMER
-(the time inside umami_matrix_element; not cuda-full, whose calls return once queued on MadSpace's stream);
-C (cuda-full only) its libraries on 64k-event batches on a CUDA context, synchronized after each call
+(the time inside umami_matrix_element; not cuda-provider, whose calls return once queued on MadSpace's stream);
+C (cuda-provider only) its libraries on 64k-event batches on a CUDA context, synchronized after each call
 (test/bench_libraries.py, best of 5; MadSpace's CUDA build and CuPy). Logs in LOGS/<name>/: wall-<v>-<r>.wall,
 .dir (the run's Events folder), .log; timer-<v>.timer; points-<v>.log; summary.py reads them.
 
@@ -43,33 +41,13 @@ import subprocess
 import sys
 import time
 
-# label: (pacrunner device, precision, needs, on the _gpu copy)
-VARIANTS = {
-    "stock": (None, None, None, False),
-    "cpu": ("cpu", "f64", None, False),
-    "cpu-jit": ("cpu-jit", "f64", "cpu-jit", False),
-    "simd-avx2": ("simd-avx2", "f64", "simd-avx2", False),
-    "simd-neon": ("simd-neon", "f64", "simd-neon", False),
-    "simd-split-avx2": ("simd-avx2", "split", "simd-avx2", False),
-    "simd-split-neon": ("simd-neon", "split", "simd-neon", False),
-    "simd-avx512": ("simd-avx512", "f64", "simd-avx512", False),
-    "simd-split-avx512": ("simd-avx512", "split", "simd-avx512", False),
-    "cuda-f64": ("cuda", "f64", "cuda", False),
-    "cuda-mixed": ("cuda", "mixed", "cuda", False),
-    "metal-mixed": ("metal", "mixed", "metal", False),
-    "cuda-straight-f64": ("cuda-straight", "f64", "cuda", False),
-    "cuda-straight-mixed": ("cuda-straight", "mixed", "cuda", False),
-    "metal-straight-mixed": ("metal-straight", "mixed", "metal", False),
-    "cuda-full-f64": ("cuda_full", "f64", "cuda-full", True),
-    "cuda-full-mixed": ("cuda_full", "mixed", "cuda-full", True),
-}
-# the single library in the stock library's place (replace_lib): the per-program variant's device and precision
-SINGLE = {f"single-{v}": v for v in ("cpu", "cpu-jit", "simd-avx2", "simd-neon", "simd-split-avx2", "simd-split-neon",
-                                     "simd-avx512", "simd-split-avx512")}
-VARIANTS.update({s: VARIANTS[v] for s, v in SINGLE.items()})
-GPU = {"cuda-f64", "cuda-mixed", "metal-mixed", "cuda-full-f64", "cuda-full-mixed", "cuda-straight-f64",
-       "cuda-straight-mixed", "metal-straight-mixed"}
-SUITES = {"full": list(VARIANTS), "cpu": [v for v in VARIANTS if v not in GPU]}
+CPU = ["stock", "cpu-straight-unfused", "cpu-straight", "cpu-jit", "simd-avx2", "simd-avx2-mixed", "simd-avx512",
+       "simd-avx512-mixed", "simd-neon", "simd-neon-mixed", "cpu-cc", "cpu-asm", "vm-avx2", "vm-avx2-mixed", "vm-avx512",
+       "vm-avx512-mixed", "vm-neon", "vm-neon-mixed"]
+GPU = ["cuda-f64", "cuda", "cuda-straight-f64", "cuda-straight", "metal", "metal-straight", "cuda-provider-f64",
+       "cuda-provider"]
+SUITES = {"cpu": CPU, "full": CPU + GPU,
+          "single": ["stock", *(f"single-{v}" for v in CPU[1:10] if v != "cpu-straight")]}
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--suite", choices=SUITES, default="full")
@@ -79,39 +57,48 @@ ap.add_argument("--runpy", required=True)
 ap.add_argument("--python", required=True)
 ap.add_argument("--pacrunner", required=True)
 ap.add_argument("--names", default="pp_zjj,pp_jjj,gg_ttgg,uu_zgggg,gg_4g")
-ap.add_argument("--variants", default="", help="a subset of the suite's variants")
+ap.add_argument("--variants", default="", help="these variants instead of the suite's")
 ap.add_argument("--repeats", type=int, default=3)
 ap.add_argument("--skip-prepare", action="store_true")
 ap.add_argument("--list", action="store_true", help="print the variants this machine runs, and stop")
 a = ap.parse_args()
 
 sys.path.insert(0, a.pacrunner)
-from pacrunner import _env   # noqa: E402
+from pacrunner import _options   # noqa: E402
 
 MG7 = os.environ.get("PACRUNNER_MADGRAPH7", "")
 MADSPACE_CUDA = os.path.join(MG7, "madspace", "install-cuda")
 
 
-def have(need):
-    if need is None:
+def resolve(v):
+    """the build of a variant; None: the stock library. PacRunnerError: not a build of this machine"""
+    if v == "stock":
+        return None
+    single = v.startswith("single-")
+    profile = v.removeprefix("single-").removesuffix("-unfused")
+    if profile not in _options.PROFILES:
+        sys.exit(f"variant {v!r}: stock, or [single-]<profile>[-unfused], a profile one of {', '.join(_options.PROFILES)}")
+    return _options.resolve(profile, fused=not v.endswith("-unfused"), **({"single": True} if single else {}))
+
+
+def have(o):
+    """whether a GPU build's compiler and MadSpace are here"""
+    if o is None or o.backend != "cuda":
         return True
-    if need.startswith("simd-"):
-        return need in _env.simd_devices()
-    if need == "cpu-jit":
-        return bool(_env.simd_devices())
-    if need == "metal":
-        return sys.platform == "darwin"
-    cuda = sys.platform != "darwin" and shutil.which("nvcc") is not None and shutil.which("nvidia-smi") is not None
-    return cuda and (need == "cuda" or os.path.isdir(MADSPACE_CUDA))
+    return (shutil.which("nvcc") is not None and shutil.which("nvidia-smi") is not None
+            and (o.madspace == "cpu" or os.path.isdir(MADSPACE_CUDA)))
 
 
-wanted = a.variants.split(",") if a.variants else SUITES[a.suite]
-unknown = [v for v in wanted if v not in SUITES[a.suite]]
-if unknown:
-    sys.exit(f"variants {unknown} are not in the suite {a.suite!r}: {', '.join(SUITES[a.suite])}")
-variants = [v for v in wanted if have(VARIANTS[v][2])]
-skipped = [v for v in wanted if v not in variants]
-build = {v: _env.library_name(*VARIANTS[v][:2]) for v in variants if v != "stock"}   # run --device <build>
+build, skipped = {}, []   # variant: its build (None: stock)
+for v in a.variants.split(",") if a.variants else SUITES[a.suite]:
+    try:
+        o = resolve(v)
+        if not have(o):
+            raise _options.PacRunnerError("no CUDA")
+        build[v] = o
+    except _options.PacRunnerError:
+        skipped.append(v)
+variants = list(build)
 
 
 def show(path):
@@ -145,10 +132,18 @@ def latest_run(out):
     return max(runs, key=lambda p: int(p.rsplit("_", 1)[1])) if runs else ""
 
 
+def single(v):
+    return build[v] is not None and build[v].single
+
+
+def on_gpu(v):
+    return build[v] is not None and build[v].madspace == "gpu"
+
+
 def output(name, v):
-    if v in SINGLE:
+    if single(v):
         return os.path.join(a.bench, f"{name}_{v}")
-    return os.path.join(a.bench, name + ("_gpu" if VARIANTS[v][3] else ""))
+    return os.path.join(a.bench, name + ("_gpu" if on_gpu(v) else ""))
 
 
 def lc(out):
@@ -183,9 +178,8 @@ def prepare_single(name, v, L):
     """replace_lib on the copy, then its [amplicol] subprocesses' own build (what generate_events would run first:
     the copy into lib/), so that no timed run builds"""
     out = single_copy(name, v)
-    device, precision = VARIANTS[v][:2]
     log = os.path.join(L, f"prepare-{v}.log")
-    t, rc = run([a.python, "-m", "pacrunner", "--replace-lib", out, "--device", device, "--precision", precision],
+    t, rc = run([a.python, "-m", "pacrunner", "--replace-lib", out, *_options.arguments(build[v])],
                 out, log, env0)
     for sub in sorted(glob.glob(os.path.join(out, "SubProcesses", "A*", "makefile"))):
         if rc == 0:
@@ -202,10 +196,10 @@ def one(name, v, key, timer, L):
         env["PAC_UMAMI_TIMER"] = os.path.join(L, f"{key}.timer")
         if os.path.exists(env["PAC_UMAMI_TIMER"]):
             os.remove(env["PAC_UMAMI_TIMER"])
-    if v == "stock" or v in SINGLE:   # the output's own libraries (a single variant's: PacRunner's, in their place)
-        cmd = DRV + ["run", ".", "--device", "stock", "-f"] if timer else [a.runpy, "bin/generate_events", "-f"]
+    if v == "stock" or single(v):   # the output's own libraries (a single variant's: PacRunner's, in their place)
+        cmd = DRV + ["run", ".", "--stock", "-f"] if timer else [a.runpy, "bin/generate_events", "-f"]
     else:
-        cmd = DRV + ["run", ".", "--device", build[v], "-f"]
+        cmd = DRV + ["run", ".", *_options.arguments(build[v]), "-f"]
     wall, rc = run(cmd, out, os.path.join(L, f"{key}.log"), env)
     if rc != 0:
         print(f"  {key}: FAILED ({rc}; {show(os.path.join(L, key + '.log'))})", flush=True)
@@ -216,8 +210,8 @@ def one(name, v, key, timer, L):
 
 
 def points(name, v, L):
-    """pass C: the cuda-full libraries on synchronized 64k-event batches (test/bench_libraries.py)"""
-    for f in sorted(glob.glob(os.path.join(output(name, v), "lib", f"pacrunner-{build[v]}", "*", "umami_pac.json"))):
+    """pass C: the cuda-provider libraries on synchronized 64k-event batches (test/bench_libraries.py)"""
+    for f in sorted(glob.glob(os.path.join(output(name, v), "lib", f"pacrunner-{build[v].name}", "*", "umami_pac.json"))):
         env = dict(env0, PYTHONPATH=os.pathsep.join(p for p in (MADSPACE_CUDA, env0.get("PYTHONPATH")) if p))
         t, rc = run([a.runpy, os.path.join(a.pacrunner, "test", "bench_libraries.py"), os.path.dirname(f),
                      "--events", "64000", "--repeats", "5", "--no-stock"], output(name, v),
@@ -232,22 +226,20 @@ for name in a.names.split(","):
     if not os.path.isdir(os.path.join(a.bench, name)):
         print(f"== {name}: no output in $BENCH", flush=True)
         continue
-    here = [v for v in variants if not VARIANTS[v][3] or lc(os.path.join(a.bench, name))]
+    here = [v for v in variants if not on_gpu(v) or lc(os.path.join(a.bench, name))]
     print(f"== {name}" + ("" if here == variants else f" (full colour: no {', '.join(v for v in variants if v not in here)})"),
           flush=True)
-    if any(VARIANTS[v][3] for v in here):
+    if any(on_gpu(v) for v in here):
         gpu_copy(name)
     if not a.skip_prepare:
         failed = []
         for v in here:
             if v == "stock":
                 continue
-            if v in SINGLE:
+            if single(v):
                 rc = prepare_single(name, v, L)
             else:
-                device, precision = VARIANTS[v][:2]
-                t, rc = run(DRV + ["prepare", output(name, v), "--device", device, "--precision", precision,
-                                   "--python", a.python], output(name, v), os.path.join(L, f"prepare-{v}.log"), env0)
+                t, rc = run(DRV + ["prepare", output(name, v), *_options.arguments(build[v]), "--python", a.python], output(name, v), os.path.join(L, f"prepare-{v}.log"), env0)
                 print(f"  prepare {v}: {t:.1f} s" + ("" if rc == 0 else f" FAILED ({rc})"), flush=True)
             if rc != 0:
                 failed.append(v)
@@ -258,7 +250,7 @@ for name in a.names.split(","):
         for v in here:
             one(name, v, f"wall-{v}-{r}", False, L)
     for v in here:
-        if VARIANTS[v][3]:
+        if on_gpu(v):
             points(name, v, L)
         else:
             one(name, v, f"timer-{v}", True, L)

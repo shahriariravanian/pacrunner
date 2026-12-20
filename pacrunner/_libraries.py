@@ -69,7 +69,7 @@ class Provider:
     single         True for PacRunner's single library (umami_libraries(..., single=True): one library for
                    every channel and flavour, called with the flavour itself, as the stock one)
     folder         the folder (the stock library's folder)
-    output         the MadGraph7 output it lies in (OUTPUT/lib/pacrunner[-device]/<name>), else None
+    output         the MadGraph7 output it lies in (OUTPUT/lib/pacrunner-<build>/<name>), else None
     name           the folder's name (in an output: the stock library's, lib/libamplicol_<name>.so)
     table          umami_pac.json, as read (the stock library's: one library, every flavour on it)
     options        the build (BuildOptions: backend, vm, simd, ...; None for the stock library)

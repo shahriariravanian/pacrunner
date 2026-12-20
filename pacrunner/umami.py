@@ -1,9 +1,9 @@
-"""UMAMI libraries for MadSpace, one per program (pac-julia's src/umami.jl): umami_libraries(export,
-metadata, dir) writes, for each (process, colour flow, leg permutation) a pyAmpliCol artifact's UMAMI
+"""UMAMI libraries for MadSpace, one per program (pac-julia's src/umami.jl): build_libraries(export,
+metadata, dir, options) writes, for each (process, colour flow, leg permutation) a pyAmpliCol artifact's UMAMI
 provider uses (API/umami/metadata.json: its channels, each channel's flavours, each flavour one
-contribution), a shared library made of the program's compiled C (codegen.compile: runner.c, pacops.c)
-and c/umami_pac.c, a thin UMAMI layer: the permutation, the helicity tables, the factor, the colour
-index, the masses and the exported model parameters are constants of the library.
+contribution), a shared library made of the program's compiled code (codegen) and c/umami_pac.c, a thin UMAMI
+layer: the permutation, the helicity tables, the factor, the colour index, the masses and the exported model
+parameters are constants of the library.
 
 The flavour splitting is MadSpace's: dir/umami_pac.json lists the libraries and, per channel, the
 library of each flavour (`flavor_libraries`) and the channel's libraries (`libraries`). An integrand
@@ -15,23 +15,18 @@ flavor_per_subproc_remap and flavor_subproc_indices as for the stock provider (t
 flavour and subprocess ids). MadSpace splits each batch by flavour itself; a library never sees
 another flavour's events.
 
-device "cuda": the program runs on a CUDA GPU (the UIR interpreter, c/cuda/uirgpu.c, built by nvcc); the
-library still identifies as a CPU provider (host pointers, MadSpace's CPU threads).
-device "cuda_provider" (alias "cuda_full"): the library identifies as CUDA, for MadSpace's GPU runtime
-(its device pointers and stream; asynchronous, umami_pac.c).
-device "metal" (macOS): the program runs on an Apple GPU (the UIR interpreter in MSL, c/metal/, mixed
-f32/df64: Metal has no f64), the library a CPU provider (c/metal/umami_metal.c: the inputs and each
-event's end on the host in f64, one GPU run per call); one slot pool per process, libpacmetal.dylib.
-device "gpu": this system's GPU with MadSpace on the CPU, metal on macOS and cuda elsewhere.
-devices "simd-avx2", "simd-avx512" (x86-64), "simd-neon" (aarch64), and "simd" (this machine's: simd-avx512
-where the CPU has AVX-512, else simd-avx2; simd-neon on aarch64): the program as one symjit kernel
-(codegen.compile_simd: the library of pacops operations spliced; symjit's kernel for the instruction set as
-an object file), 4, 8 or 2 events per kernel call; the library a CPU provider with the CPU build's bits
-(umami_pac.c, PAC_SIMD). precision "split" (a SIMD device; "simd-avx2-split" and so on): the split kernels,
-kernel A in f64 and kernel B in f32 (symjit's f32 twin, twice the lanes).
-device "cpu-jit": the CPU runner made by symjit: the SIMD device's kernel of the program (simd-avx2's application on
-x86-64, simd-neon's on aarch64) as symjit's scalar code, one event per kernel call, in the same wrapper; f64, the
-cpu runner's bits (compile_simd(..., scalar=True)).
+What runs the program is the build's options (_options.BuildOptions):
+  backend "cpu"    vm: the UIR interpreter, as C (c/uirvm.c) or as the assembly VMs (one event at a time, or the packed
+                   ones, 2 to 16 events: compile_vm_packed); else straight-line code: C (compile), or one symjit kernel
+                   per program (compile_simd: for an instruction set, or symjit's scalar code). Mixed precision: split
+                   kernels, f64 and f32 at twice the lanes.
+  backend "cuda"   on a CUDA GPU (c/cuda/uirgpu.c, built by nvcc): the interpreter, or the rows as straight-line code. With
+                   madspace "cpu" the library identifies as a CPU provider (host pointers, MadSpace's CPU threads); with
+                   "gpu" as a CUDA one, for MadSpace's GPU runtime (its device pointers and stream; asynchronous).
+  backend "metal"  on an Apple GPU (macOS; c/metal/, mixed f32/df64: Metal has no f64), the library a CPU provider (the
+                   inputs and each event's end on the host in f64, one GPU run per call); one slot pool per process,
+                   libpacmetal.dylib.
+umami_libraries takes the former device names instead of the options.
 
 The programs come from RustiCol's recurrence export (uir.load_recurrence_export) of the same artifact,
 with the same model parameters: a library refuses other values (umami_set_parameter).
@@ -55,16 +50,12 @@ from pathlib import Path
 from typing import Optional, Sequence, Union
 
 from . import _env, _options, codegen, kernels, uir
-from ._options import BuildOptions
+from ._options import BuildOptions, resolve, resolve_options  # noqa: F401  (build_libraries' options)
 from ._literal import julia_repr
 from .codegen.common import C_DIR, cstring
 from .codegen.compile_vm import GPU_MEMORY_DEFAULT
 from .uir import Lowered
 
-DEVICES = _env.DEVICES                        # cuda: on the GPU, a CPU provider; cuda_provider: a CUDA one;
-                                              # metal: an Apple GPU, a CPU provider, always mixed
-DEVICE_ALIASES = _env.DEVICE_ALIASES          # cuda_full: all on the GPU (MadSpace's GPU runtime)
-PRECISIONS = _env.PRECISIONS                  # a CUDA device: mixed is pacops.h's PAC_MIXED
 GPU_DEVICES = ("cuda", "cuda_provider", "metal", "cuda-straight", "metal-straight")
 CUDA_DEVICES = ("cuda", "cuda_provider", "cuda-straight")
 POOL_DEVICES = ("cuda", "cuda-straight")       # the CUDA builds on the slot pool (CPU providers)
@@ -872,62 +863,45 @@ def build_libraries(export, metadata, dir, options: BuildOptions, *, tools: Tool
 
 
 def main(argv=None) -> int:
-    """python -m pacrunner.umami EXPORT METADATA DIR [options]: umami_libraries from the command line (a
+    """python -m pacrunner.umami EXPORT METADATA DIR [options]: build_libraries from the command line (a
     python with pacrunner and symjit >= 2.30, for scripts that run in another one, such as MadGraph7's);
     prints umami_pac.json's path (an error: its message, exit status 1). --help lists the options"""
     import argparse
+    argv = list(sys.argv[1:] if argv is None else argv)
+    name_only = "--target" in argv
     ap = argparse.ArgumentParser(prog="python -m pacrunner.umami", description="PacRunner's UMAMI libraries of a provider")
-    ap.add_argument("export")
-    ap.add_argument("metadata")
-    ap.add_argument("dir")
-    ap.add_argument("--device", default="cpu",
-                    help=f"one of {', '.join(DEVICES + tuple(DEVICE_ALIASES) + ('gpu',))}, or a SIMD device with -split")
-    ap.add_argument("--precision", default="f64", choices=PRECISIONS)
+    for what in ("export", "metadata", "dir"):
+        ap.add_argument(what, nargs="?" if name_only else None)
+    _options.add_arguments(ap, former=True)
     ap.add_argument("--target", action="store_true",
-                    help="print the build's name for --device and --precision (a folder name: simd-avx512-split, "
-                         "cuda-mixed, ...) and exit; EXPORT, METADATA and DIR are then not needed")
-    ap.add_argument("--interpreter", action="store_true", help="the UIR interpreter's data instead of straight-line C")
-    ap.add_argument("--single", action="store_true",
-                    help="one library for the provider (libumami.so, every channel and flavour: the stock library's "
-                         "interface); devices cpu, cpu-jit and the SIMD devices")
+                    help="print the name of the build (a folder name: cpu, simd-avx2-mixed, cuda-f64, ...) and exit; EXPORT, "
+                         "METADATA and DIR are then not needed")
     ap.add_argument("--imported", action="store_true", help="the programs as imported (not optimized)")
     ap.add_argument("--quiet", action="store_true")
-    ap.add_argument("--jobs", type=int, help="libraries built at a time (default: the CPUs)")
-    ap.add_argument("--cc", help="the C compiler, possibly with arguments (default: CC, else cc)")
-    ap.add_argument("--cflags", default=None,
-                    help="the C compiler's flags (default: -O3, on an x86-64-v3 machine -O3 -march=x86-64-v3 -flto=auto)")
-    ap.add_argument("--fastmath", action="store_true",
-                    help="the C with -ffp-contract=fast (fused multiply-adds): faster, not the same bits")
-    ap.add_argument("--nvcc", help="nvcc (default: NVCC, the PATH, else /usr/local/cuda/bin/nvcc)")
-    ap.add_argument("--cuda-arch", default="native", help="nvcc's -arch (default: native, this machine's GPU)")
-    ap.add_argument("--nvflags", default="-O3", help="nvcc's flags (default: -O3)")
-    ap.add_argument("--gpu-slots", type=int, default=0, help="device cuda: the pool's slots (default 0: one per CPU)")
-    ap.add_argument("--gpu-memory", type=int, default=GPU_MEMORY_DEFAULT, help="the device bytes of a slot (or a launch)")
-    ap.add_argument("--hierarchical", type=int, default=0, metavar="N",
-                    help="a straight-line GPU device's rows in functions of at most N calls (default 0: one function)")
-    ap.add_argument("--fmad", action=argparse.BooleanOptionalAction, default=None,
-                    help="nvcc's contracted multiply-adds (default: with precision mixed only)")
-    if "--target" in (argv if argv is not None else sys.argv[1:]):
-        t = argparse.ArgumentParser(prog="python -m pacrunner.umami --target")
-        t.add_argument("--target", action="store_true")
-        t.add_argument("--device", default="cpu")
-        t.add_argument("--precision", default="f64")
-        a, _ = t.parse_known_args(argv)
-        try:
-            print(_env.library_name(a.device, a.precision))
-        except _env.PacRunnerError as e:
-            print(f"python -m pacrunner.umami: {e}", file=sys.stderr)
-            return 1
-        return 0
+    t = ap.add_argument_group("the toolchain and the GPU's memory")
+    t.add_argument("--jobs", type=int, help="libraries built at a time (default: the CPUs)")
+    t.add_argument("--cc", help="the C compiler, possibly with arguments (default: CC, else cc)")
+    t.add_argument("--cflags", default=None,
+                   help="the C compiler's flags (default: -O3, on an x86-64-v3 machine -O3 -march=x86-64-v3 -flto=auto)")
+    t.add_argument("--nvcc", help="nvcc (default: NVCC, the PATH, else /usr/local/cuda/bin/nvcc)")
+    t.add_argument("--cuda-arch", default="native", help="nvcc's -arch (default: native, this machine's GPU)")
+    t.add_argument("--nvflags", default="-O3", help="nvcc's flags (default: -O3)")
+    t.add_argument("--gpu-slots", type=int, default=0, help="the slots of a GPU build's pool (default 0: one per CPU)")
+    t.add_argument("--gpu-memory", type=int, default=GPU_MEMORY_DEFAULT, help="the device bytes of a slot (or a launch)")
+    t.add_argument("--hierarchical", type=int, default=0, metavar="N",
+                   help="straight-line GPU code in functions of at most N calls (default 0: one function)")
     a = ap.parse_args(argv)
     try:
-        path = umami_libraries(a.export, a.metadata, a.dir, device=a.device, precision=a.precision, interpreter=a.interpreter,
-                               optimize_programs=not a.imported, quiet=a.quiet, jobs=a.jobs, cc=a.cc, cflags=a.cflags,
-                               nvcc=a.nvcc, cuda_arch=a.cuda_arch, nvflags=a.nvflags, gpu_slots=a.gpu_slots,
-                               gpu_memory=a.gpu_memory, fmad=a.fmad, single=a.single,
-                               fastmath=a.fastmath, hierarchical=a.hierarchical)
-    except (UmamiError, uir.ExportError, uir.InvalidLowered, uir.EncodeError, codegen.CompileError, kernels.KernelCError,
-            kernels.MirError, OSError) as e:
+        options = _options.resolve_options(**_options.build_options(a))
+        if a.target:
+            print(options.name)
+            return 0
+        path = build_libraries(a.export, a.metadata, a.dir, options, optimize=not a.imported, quiet=a.quiet,
+                               tools=Tools(cc=a.cc, cflags=a.cflags, nvcc=a.nvcc, nvflags=a.nvflags, cuda_arch=a.cuda_arch,
+                                           jobs=a.jobs, gpu_slots=a.gpu_slots, gpu_memory=a.gpu_memory,
+                                           hierarchical=a.hierarchical))
+    except (UmamiError, _env.PacRunnerError, uir.ExportError, uir.InvalidLowered, uir.EncodeError, codegen.CompileError,
+            kernels.KernelCError, kernels.MirError, OSError) as e:
         print(f"python -m pacrunner.umami: {e}", file=sys.stderr)
         return 1
     print(path)

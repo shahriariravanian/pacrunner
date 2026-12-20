@@ -47,7 +47,7 @@ def run_once(output, mode, label, timer=True):
     if mode == "stock":
         cmd = [sys.executable, os.path.abspath(__file__), "stock-run", output]
     else:
-        cmd = [sys.executable, os.path.join(PAC, "test", "mg7_run.py"), "run", output, "--device", mode, "-f"]
+        cmd = [sys.executable, os.path.join(PAC, "test", "mg7_run.py"), "run", output, "--profile", mode, "-f"]
     start = time.time()
     with open(os.path.join(output, f"bench-{label}.log"), "w") as out:
         status = subprocess.call(cmd, cwd=output, stdout=out, stderr=subprocess.STDOUT, env=env)
@@ -120,7 +120,7 @@ def main():
             if mode == "stock":
                 continue
             start = time.time()
-            mg7_run.prepare(output, mode)
+            mg7_run.prepare(output, mg7_run._options.resolve(mode))
             print(f"built {mode} libraries in {time.time() - start:.1f} s", flush=True)
     results = []
     for mode in modes:
