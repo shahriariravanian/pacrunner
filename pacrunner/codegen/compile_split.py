@@ -275,7 +275,7 @@ class SplitB(Assembler):
         return super().frag(name)
 
     def frag_name(self, op):
-        p, o = self.prog, op.op
+        o = op.op
         if is_propagator(o):
             return f"propagator:{PROPAGATOR[o]}:split"
         if o == Opcode.SOURCE:

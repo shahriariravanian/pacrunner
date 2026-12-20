@@ -1,4 +1,4 @@
-/* uirvm_x64_mixed.S: EXPERIMENTAL (branch asm; plans/uirvm-asm/SPLIT.md). The mixed packed VM: uir_rows on a
+/* uirvm_x64_mixed.S: EXPERIMENTAL (plans/uirvm-asm/SPLIT.md). The mixed packed VM: uir_rows on a
  * block of LANES points at once in the GPU's mixed precision (PAC_MIXED, uirvm.c built with PAC_MIXED_CPU):
  * the planes are floats, so the re (im) part of a plane component for the block's points is one vector of
  * LANES floats (ymm: 8, zmm: 16), twice the f64 packed VM's points (uirvm_x64_packed.S) in the same registers;

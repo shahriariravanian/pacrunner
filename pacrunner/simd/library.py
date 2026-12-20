@@ -508,7 +508,7 @@ def fragment(name: str, isa: str | None = None) -> dict:
             path = hand_dir(isa) / file_of(name).name
             if not path.is_file():
                 raise LibraryError(f"no hand-compiled fragment {name!r} for {isa} ({path}); regenerate them: "
-                                   "python -m pacrunner.simd.dagfrag (symjit >= 2.30.1)")
+                                   "python -m pacrunner.simd.dagfrag (symjit >= 2.31.0)")
             _cache[key] = json.loads(path.read_text())
         return _cache[key]
     if name not in _cache:

@@ -52,7 +52,7 @@ PAC_FN static inline cplx add(cplx a, cplx b) { return cx(a.re + b.re, a.im + b.
 PAC_FN static inline cplx sub(cplx a, cplx b) { return cx(a.re - b.re, a.im - b.im); }
 PAC_FN static inline cplx neg(cplx a) { return cx(-a.re, -a.im); }
 #ifdef PAC_FCMLA
-/* EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md): the complex product as AArch64's FCMLA computes it
+/* EXPERIMENTAL (plans/uirvm-asm/AARCH64.md): the complex product as AArch64's FCMLA computes it
  * (fcmla d, a, b, #0 then #90 on d = +0): each part one product fused into +0 (fma(x, y, +0): a -0 product becomes +0),
  * then the other product fused into it. The aarch64 assembly VM's; its C reference is this build. */
 PAC_FN static inline cplx mul(cplx a, cplx b) { return cx(fma(-a.im, b.im, fma(a.re, b.re, 0.0)), fma(a.im, b.re, fma(a.re, b.im, 0.0))); }
@@ -104,7 +104,7 @@ PAC_FN static inline rcplx rmul(rcplx a, rcplx b) { return rx(a.re * b.re - a.im
 PAC_FN static inline rcplx rmulr(rcplx a, pac_real x) { return rx(a.re * x, a.im * x); }
 PAC_FN static inline rcplx rmul_i(rcplx a) { return rx(-a.im, a.re); }
 #ifdef PAC_FUSED
-/* EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md, "fused rows"): the current rows' sums of products as fused
+/* EXPERIMENTAL (plans/uirvm-asm/AARCH64.md, "fused rows"): the current rows' sums of products as fused
  * multiply-adds (AArch64's fmla/fmls), each term added to (subtracted from) the sum in the C's order: c + a b, c - a b,
  * c + i a b, c - i a b (a b as FCMLA's chain onto c), and c +- a x, c +- i a x (x real). Off by default. */
 #if !defined(PAC_FCMLA) || defined(PAC_MIXED)

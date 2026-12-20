@@ -8,10 +8,10 @@ make                      # builds uirvm_test against ../../pacrunner/c
 ./uirvm_test              # 26 tests × 2000 random cases
 ./uirvm_test --bench      # ns per row, by row kind
 make clean && make UIRVM_DIR=/path/to/optimised/c    # another uirvm.c (and its pacops.c)
-make clean && make ASM=1   # uir_rows in x86-64 assembly (UIR_ASM, uirvm_x64.s; experimental, branch asm)
+make clean && make ASM=1   # uir_rows in x86-64 assembly (UIR_ASM, uirvm_x64.s; experimental)
 ```
 
-On aarch64 (Linux or macOS; experimental, branch `a64`, `plans/uirvm-asm/AARCH64.md`), `ASM=1` builds
+On aarch64 (Linux or macOS; experimental, `plans/uirvm-asm/AARCH64.md`), `ASM=1` builds
 `uirvm_a64.S`, whose complex products are FCMLA's: its reference is the C VM built the same way (`FCMLA=1`,
 `PAC_FCMLA`), not the plain build. `fcmla_probe` checks that `PAC_FCMLA`'s product is the machine's, bit for bit
 (FCMLA where the CPU has FCMA, the fallback without it):
@@ -23,7 +23,7 @@ make clean && make ASM=1 && ./uirvm_test --compare c-fcmla.txt
 make clean && make ARCH=aarch64 CC=aarch64-linux-gnu-gcc ASM=1   # a cross build (qemu-aarch64 -cpu max to run)
 ```
 
-The packed VM (experimental, branch `asm`; `pacrunner/c/uirvm_x64_packed.S`) runs a block of 4 (AVX2) or
+The packed VM (experimental; `pacrunner/c/uirvm_x64_packed.S`) runs a block of 4 (AVX2) or
 8 (AVX-512) points at once. `--lanes` runs every case on such a block (`ld` = the lanes) through
 `uir_run_lanes`, each lane checked against the reference on that lane. The hashes differ from those of the
 plain runs (other arenas), so the reference hashes come from the same lanes' path in C:

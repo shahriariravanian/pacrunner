@@ -11,6 +11,7 @@ locations are Reg and Loc, the constants doubles (the file has their bit pattern
 from __future__ import annotations
 
 import json
+import os
 import re
 import struct
 from dataclasses import dataclass, fields
@@ -344,7 +345,7 @@ def require_symjit() -> str:
     return symjit_version()
 
 
-def read_mir(application: Union[bytes, "os.PathLike", str]) -> Mir:
+def read_mir(application: Union[bytes, os.PathLike, str]) -> Mir:
     """the MIR of a saved symjit application (.sjb bytes, or a path), lowered to real operations"""
     require_symjit()
     import symjit

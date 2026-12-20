@@ -1,5 +1,5 @@
 """The SIMD fragments compiled per instruction set: library.py's vertices, propagators and closures (+, ×, ÷ only:
-library.HAND_KINDS) compiled by symjit's `dag` allocator (symjit >= 2.30.1) for the ISA's registers, written to
+library.HAND_KINDS) compiled by symjit's `dag` allocator (symjit >= 2.31.0) for the ISA's registers, written to
 lib_hand_<isa>/. The kernels of an ISA take these (library.fragment(name, isa)); PACRUNNER_SIMD_LIB=lib keeps
 lib/'s. They replace the fragments of handgen.py, our own fragment compiler (pacrunner <= 0.7), whose algorithm
 symjit's `dag` option took over:
@@ -45,7 +45,7 @@ OPTIONS = {
 
 
 def supported() -> bool:
-    """whether the installed symjit has the options the fragments need, `dag` and `avx512` (2.30.1 on)"""
+    """whether the installed symjit has the options the fragments need, `dag` and `avx512` (2.31.0 on)"""
     import sympy
     import symjit
     x = sympy.Symbol("x", real=True)
@@ -97,7 +97,7 @@ def write(isa: str, quiet=False):
 
 if __name__ == "__main__":
     if not supported():
-        sys.exit("symjit >= 2.30.1 (the options `dag` and `avx512`) needed")
+        sys.exit("symjit >= 2.31.0 (the options `dag` and `avx512`) needed")
     for isa in sys.argv[1:] or list(POOLS):
         print(f"== {isa}")
         write(isa)

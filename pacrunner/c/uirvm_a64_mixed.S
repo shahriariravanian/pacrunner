@@ -1,4 +1,4 @@
-/* uirvm_a64_mixed.S: EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md, step 6). The mixed packed VM on
+/* uirvm_a64_mixed.S: EXPERIMENTAL (plans/uirvm-asm/AARCH64.md, step 6). The mixed packed VM on
  * AArch64: uir_rows_packed on a block of 4 points (PAC_UIR_PACKED = 4, PAC_MIXED + PAC_MIXED_CPU: SPLIT.md's
  * partition, as uirvm_x64_mixed.S): float planes (the re (im) part of a component for the block's points one
  * float32x4 vector; a component 32 bytes, re at +0, im at +16, as the f64x2 VM's), double forms, amplitudes and

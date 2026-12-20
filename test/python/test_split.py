@@ -19,7 +19,6 @@ simd-avx512, simd-neon).
 
 import importlib
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -74,7 +73,7 @@ class Splits(unittest.TestCase):
                     if key in seen:
                         continue
                     seen.add(key)
-                    with self.subTest(export=name, kernel=info.kernel.name), tempfile.TemporaryDirectory() as d:
+                    with self.subTest(export=name, kernel=info.kernel.name), tempfile.TemporaryDirectory():
                         mir = split_kernel.prepared(info.kernel.name, info.mir)
                         split_kernel.check_steps(info.kernel.name, mir)
                         sp = split_kernel.split(info.kernel.name, info.mir, kinds, info.inputs, info.outputs)
@@ -111,7 +110,7 @@ class Programs(unittest.TestCase):
                         perm = list(range(l.legs))
                         perm[0], perm[-1] = perm[-1], perm[0]
                         l = umami.permuted(l, perm)
-                    with self.subTest(export=name, program=k, variant=variant), tempfile.TemporaryDirectory() as d:
+                    with self.subTest(export=name, program=k, variant=variant), tempfile.TemporaryDirectory():
                         app_a, app_b, _, items = CS.split_applications(l)
                         n = l.output_count()
                         f64, _ = simd_application(l)

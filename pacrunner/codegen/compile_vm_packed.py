@@ -1,4 +1,4 @@
-"""EXPERIMENTAL (branch asm; plans/uirvm-asm/PACKED.md): the packed UIR VM's additions to an interpreter folder.
+"""EXPERIMENTAL (plans/uirvm-asm/PACKED.md): the packed UIR VM's additions to an interpreter folder.
 
 The packed VM (c/uirvm_x64_packed.S) runs a block of LANES points at once (ld = LANES, i = 0) through
 umami_pac.c's PAC_SIMD path. `add_packed(folder, prog, isa)` writes beside the interpreter's runner.c:
@@ -51,7 +51,7 @@ def packed_c(prog: Lowered, lanes: int, simd: dict) -> str:
     """runner.c's packed part: uir_stub_lanes (a stub whose kernel is in `simd`, name -> symbol, calls it;
     the others run the C stub lane by lane) and pac_kernel"""
     b = ArenaIndex.of(prog)
-    out = ["", "/* EXPERIMENTAL (branch asm): the packed VM's kernels and stubs for umami_pac.c's PAC_SIMD path",
+    out = ["", "/* EXPERIMENTAL: the packed VM's kernels and stubs for umami_pac.c's PAC_SIMD path",
            " * (codegen/compile_vm_packed.py, plans/uirvm-asm/PACKED.md) */",
            "#ifdef PAC_UIR_PACKED",
            "#define SYMJIT_SLICE_DEFINED  /* pacops.h's symjit_slice */",
@@ -120,7 +120,7 @@ def packed_mixed_c(prog: Lowered, lanes: int, splits: dict = None) -> str:
     from .compile_vm import input_code
     b = ArenaIndex.of(prog)
     kernels = {k.name: k for k in used_kernels(prog)}
-    out = ["", "/* EXPERIMENTAL (branch asm): the mixed packed VM's f64 kernels and stubs and pac_kernel for umami_pac.c's",
+    out = ["", "/* EXPERIMENTAL: the mixed packed VM's f64 kernels and stubs and pac_kernel for umami_pac.c's",
            " * PAC_SIMD path (codegen/compile_vm_packed.py, plans/uirvm-asm/SPLIT.md) */",
            "#if defined(PAC_UIR_PACKED) && defined(PAC_MIXED_CPU)",
            "#define SYMJIT_SLICE_DEFINED  /* pacops.h's symjit_slice */",
@@ -188,7 +188,7 @@ def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[
     codes, splits, sdata = {}, {}, []
     flags, kbytes = [], 0
     if os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0" and isa == "neon":
-        # aarch64 (branch a64, AARCH64.md step 7): the split kernels (compile_vm_split.inline_splits_a64; in the C
+        # aarch64 (AARCH64.md step 7): the split kernels (compile_vm_split.inline_splits_a64; in the C
         # too) where they inline, the other stubs' f64 kernels by halves (inline_stub_a64_mixed)
         from .compile_simd import SimdError, kernel_fragment
         from .compile_vm_split import application
@@ -249,7 +249,7 @@ def add_packed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
     folder = Path(folder)
     lanes = LANES[isa]
     simd, objects, frame, seen, codes = {}, [], 0, set(), {}
-    if isa == "neon":   # aarch64 (branch a64, AARCH64.md step 7): no kernel objects; the kernels inlined, else C lane by lane
+    if isa == "neon":   # aarch64 (AARCH64.md step 7): no kernel objects; the kernels inlined, else C lane by lane
         from .compile_simd import SimdError, kernel_fragment
         from .compile_vm_split import application
         for stub in prog.stubs:
@@ -547,7 +547,7 @@ def inline_stub_mixed(s: int, stub, body: list[str], klanes: int) -> tuple[str, 
     return "\n".join(pre + body_text + post), stack_base + len(stack) * vw
 
 
-# ---- AArch64 (branch a64, plans/uirvm-asm/AARCH64.md step 7): the kernels' bodies in uirvm_a64_packed.S ---------
+# ---- AArch64 (plans/uirvm-asm/AARCH64.md step 7): the kernels' bodies in uirvm_a64_packed.S ---------
 #
 # symjit's AArch64 SIMD kernel (indirect mode) keeps Mem i at [x19 + 16 i] (one float64x2 q register a slot), its
 # stack at x24 and its constants at x25 (the first constant's address); the body uses x9-x12 (scratch), x15 and

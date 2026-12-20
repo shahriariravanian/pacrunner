@@ -1,5 +1,5 @@
 """The SIMD fragments compiled per ISA (pacrunner/simd/dagfrag.py, lib_hand_<isa>/): up to date with symjit's `dag`
-(skipped with a symjit without the options `dag` and `avx512`, before 2.30.1), and lib/'s bits: each fragment run
+(skipped with a symjit without the options `dag` and `avx512`, before 2.31.0), and lib/'s bits: each fragment run
 by a small MIR interpreter (Python floats: IEEE doubles, the same operations one lane does) on random inputs equals
 lib/'s fragment bit for bit; the registers stay in the ISA's pool."""
 import json
@@ -72,7 +72,7 @@ def comparable(frag):
 class TestDagfrag(unittest.TestCase):
     def test_up_to_date(self):
         if not dagfrag.supported():
-            self.skipTest("symjit without the options `dag` and `avx512` (before 2.30.1)")
+            self.skipTest("symjit without the options `dag` and `avx512` (before 2.31.0)")
         for isa in dagfrag.POOLS:
             for name in filter(L.hand_compiled, L.catalogue()):
                 with self.subTest(isa=isa, fragment=name):

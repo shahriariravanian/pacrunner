@@ -1,4 +1,4 @@
-/* uirvm_a64.S: EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md). uir_rows (uirvm.c) in AArch64 assembly:
+/* uirvm_a64.S: EXPERIMENTAL (plans/uirvm-asm/AARCH64.md). uir_rows (uirvm.c) in AArch64 assembly:
  * AAPCS64, ELF (Linux) or Mach-O (macOS) from this one source (cpp: SYM, HIDDEN, FUNC_BEGIN/END). Built with
  * -DUIR_ASM and PAC_FCMLA, uirvm.c's uir_rows returns uir_rows_asm(g, a, out).
  *

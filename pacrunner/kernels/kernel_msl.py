@@ -21,7 +21,7 @@ from __future__ import annotations
 import dataclasses
 
 from .kernel_c import F32, F64, Source, _mir, check_kernel, mixed_body, refuse
-from .mir import Branch, BranchIf, Call, Instruction, Label, Mir
+from .mir import Branch, BranchIf, Call, Instruction, Label
 
 
 def _control(i: Instruction) -> bool:

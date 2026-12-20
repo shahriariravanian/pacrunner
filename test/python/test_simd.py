@@ -22,7 +22,6 @@ Skipped without the corpus (goldens), symjit >= 2.29, cc, or (Umami, Objects) an
 
 import ctypes
 import json
-import os
 import re
 import subprocess
 import shutil
@@ -37,7 +36,7 @@ from goldens import golden_sets
 
 from pacrunner import _env, codegen, kernels, uir, umami
 from pacrunner.codegen.common import ArenaIndex
-from pacrunner.codegen.compile_simd import ISAS, LANES, Assembler, SimdError, simd_application
+from pacrunner.codegen.compile_simd import ISAS, LANES, SimdError, simd_application
 from pacrunner.simd import elf, library
 
 HAVE_SYMJIT = kernels.symjit_problem() is None

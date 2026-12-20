@@ -1,4 +1,4 @@
-/* uirvm_a64_packed.S: EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md, step 5). uir_rows on a block of 2
+/* uirvm_a64_packed.S: EXPERIMENTAL (plans/uirvm-asm/AARCH64.md, step 5). uir_rows on a block of 2
  * points at once (uir_rows_packed, called by uirvm.c's uir_run_lanes; PAC_UIR_PACKED = 2): the arena of a block,
  * ld = 2, i = 0, so the re (im) part of a plane component for the block's points is one float64x2 vector, and
  * a component is 32 bytes: re at +0, im at +16 (one ldp/stp). AAPCS64, ELF or Mach-O (as uirvm_a64.S).

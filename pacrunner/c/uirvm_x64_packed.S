@@ -1,4 +1,4 @@
-/* uirvm_x64_packed.S: EXPERIMENTAL (branch asm; plans/uirvm-asm/PACKED.md). uir_rows on LANES points at once
+/* uirvm_x64_packed.S: EXPERIMENTAL (plans/uirvm-asm/PACKED.md). uir_rows on LANES points at once
  * (uir_rows_packed, called by uirvm.c's uir_run_lanes): the arena of a block, ld = LANES, i = 0, so the re (im)
  * part of a plane component for the block's points is one vector. Preprocess with -DLANES=4 (ymm, AVX2 + FMA)
  * or -DLANES=8 (zmm, AVX-512 F + DQ); System V ABI, ELF (Linux), GNU as.

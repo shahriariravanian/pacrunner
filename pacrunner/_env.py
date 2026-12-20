@@ -47,10 +47,10 @@ def device_name(device: str) -> str:
 
 
 def mixed_cpu_vm() -> str:
-    """EXPERIMENTAL (branch asm, plans/uirvm-asm/SPLIT.md): the ISA of the mixed packed VM (avx2, avx512 or neon:
+    """EXPERIMENTAL (plans/uirvm-asm/SPLIT.md): the ISA of the mixed packed VM (avx2, avx512 or neon:
     PACRUNNER_UIR_ASM), which device cpu with the interpreter builds for precision mixed; "" for none"""
     mode = os.environ.get("PACRUNNER_UIR_ASM", "")
-    return mode if mode in ("avx2", "avx512", "neon") else ""   # neon: aarch64 (branch a64, AARCH64.md)
+    return mode if mode in ("avx2", "avx512", "neon") else ""   # neon: aarch64 (AARCH64.md)
 
 
 def compile_target(device: str, precision: str = "f64") -> tuple[str, str]:
@@ -89,7 +89,7 @@ def compile_target(device: str, precision: str = "f64") -> tuple[str, str]:
     if precision == "split":
         raise PacRunnerError(f"precision 'split' needs a SIMD device ({', '.join(SIMD_DEVICES)}, simd)")
     if precision == "mixed" and name == "cpu" and mixed_cpu_vm():
-        return name, precision   # EXPERIMENTAL (branch asm): the mixed packed VM (interpreter only; umami.py checks)
+        return name, precision   # EXPERIMENTAL: the mixed packed VM (interpreter only; umami.py checks)
     if precision != "f64" and name == "cpu":
         raise PacRunnerError(f"precision {precision!r} needs a GPU device (cuda, cuda_provider, metal, cuda-straight, "
                              "metal-straight) or a SIMD device")

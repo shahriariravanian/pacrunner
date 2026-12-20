@@ -1,4 +1,4 @@
-"""EXPERIMENTAL (branch asm; plans/uirvm-asm/SPLIT.md, step 7): the mixed packed VM's split kernels.
+"""EXPERIMENTAL (plans/uirvm-asm/SPLIT.md, step 7): the mixed packed VM's split kernels.
 
 A kernel stub of the mixed packed VM (uirvm_x64_mixed.S) runs its kernel split as the split devices do
 (simd/split_kernel.py): A, its wide steps that read no current (the divisors' backward slices, comparisons on
@@ -19,10 +19,8 @@ masks as all-ones bits), with the same roundings. A stub whose split, listings o
 f64 kernel, in both."""
 from __future__ import annotations
 
-import json
 import struct
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Optional
 
 from ..uir.types import InputKind, Lowered
@@ -402,7 +400,7 @@ def inline_split(prog: Lowered, ss: StubSplit, a_body: Optional[list[str]], b_bo
 
 def inline_split_a64(prog: Lowered, ss: StubSplit, a_body: Optional[list[str]], b_body: list[str],
                      a_consts: Optional[str], b_consts: Optional[str]) -> None:
-    """ss.asm, ss.nbytes for uirvm_a64_mixed.S (branch a64, AARCH64.md step 7): the stub split as on x86, with
+    """ss.asm, ss.nbytes for uirvm_a64_mixed.S (AARCH64.md step 7): the stub split as on x86, with
     every input copied (compile_vm_packed.inline_stub_a64_mixed's way). The frame's scratch (F_KS, x19 the Mem
     in use): A's Mem block per half (its static inputs as uir_input reads them: a form's half, a scale or the factor
     broadcast; then its crossing outputs), B's Mem block (every input as a float: a plane component as it is, a
@@ -478,7 +476,7 @@ def inline_split_a64(prog: Lowered, ss: StubSplit, a_body: Optional[list[str]], 
     if b_consts is not None:
         pre += [f"    adr x25, {b_consts}"]
     pre += [l if l.endswith(":") else "    " + l for l in b_body]
-    post = ["    mov x25, #16", "    ldp x19, x24, [sp, #F_SAVE]", f"    add x12, sp, #F_KS",
+    post = ["    mov x25, #16", "    ldp x19, x24, [sp, #F_SAVE]", "    add x12, sp, #F_KS",
             "    ldr w11, [x19]", "    and w10, w11, #31",
             "    ldr w15, [x19, #4]", "    lsr w15, w15, #26", "    ldr x17, [x21, #G_FACTORS]", "    add x15, x17, x15, lsl #4",
             "    ldr q6, [x15]                       /* the factor (re, im), double */"]

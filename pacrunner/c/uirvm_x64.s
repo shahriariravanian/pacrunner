@@ -1,4 +1,4 @@
-/* uirvm_x64.s: EXPERIMENTAL (branch asm). uir_rows (uirvm.c) in x86-64 assembly: System V ABI,
+/* uirvm_x64.s: EXPERIMENTAL. uir_rows (uirvm.c) in x86-64 assembly: System V ABI,
  * ELF (Linux), GNU as, AVX2 + FMA (x86-64-v3). Built with -DUIR_ASM, uirvm.c's uir_rows returns
  * uir_rows_asm(g, a, out).
  *

@@ -1,4 +1,4 @@
-/* fcmla_probe.c: EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md). On aarch64: pacops.h's PAC_FCMLA
+/* fcmla_probe.c: EXPERIMENTAL (plans/uirvm-asm/AARCH64.md). On aarch64: pacops.h's PAC_FCMLA
  * product (the C model) against the machine, bit for bit:
  *   fcmla     movi d, #0; fcmla d, n, m, #0; fcmla d, n, m, #90           (CPUs with FCMA: the M4)
  *   fallback  movi d, #0; fmla d, m, n[0]; fneg t, m; ext t, t, m, #8; fmla d, t, n[1]   (every CPU: the Pi)

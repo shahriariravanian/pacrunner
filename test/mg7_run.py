@@ -27,7 +27,6 @@ madspace/install-cuda. The full-colour
 pass gets MadSpace's matrix_element_flavor, the remapped flavour: with several flavours per UMAMI
 channel only color_accuracy = "lc" is right for now (checked below)."""
 
-import glob
 import json
 import os
 import re

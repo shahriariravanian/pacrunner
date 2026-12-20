@@ -255,7 +255,7 @@ PAC_FN static UIR_INLINE void uir_output(const uir_program *g, const uir_arena *
 }
 
 #ifdef PAC_MIXED_CPU
-/* EXPERIMENTAL (branch asm, plans/uirvm-asm/SPLIT.md): the mixed CPU VM runs the f64 kernels (kernel_c), not
+/* EXPERIMENTAL (plans/uirvm-asm/SPLIT.md): the mixed CPU VM runs the f64 kernels (kernel_c), not
  * runner.c's PAC_MIXED ones: uir_stub64, appended to runner.c by codegen/compile_vm_packed.py */
 int uir_stub64(uint32_t stub, const uir_program *g, const uir_arena *a, const uint32_t *w, const uint32_t *scaleset);
 #define UIR_STUB uir_stub64
@@ -350,7 +350,7 @@ PAC_FN static int uir_straight_rows(const uir_program *g, const uir_arena *a, do
 #endif
 
 #if defined(UIR_ASM) && defined(__aarch64__)
-/* EXPERIMENTAL (branch a64, plans/uirvm-asm/AARCH64.md): uir_rows in AArch64 assembly (uirvm_a64.S, Linux and
+/* EXPERIMENTAL (plans/uirvm-asm/AARCH64.md): uir_rows in AArch64 assembly (uirvm_a64.S, Linux and
  * macOS): the row loop, its dispatch through a branch table, and every row but SOURCE, which calls the
  * helper below (a kernel row calls the program's uir_stub) (hidden: global for the assembly, not exported from a library). Built with PAC_FCMLA
  * (pacops.h: the complex product as FCMLA's, the assembly's; the C reference of the same bits). */
@@ -390,7 +390,7 @@ __attribute__((visibility("hidden"))) int uir_rows_asm(const uir_program *g, con
 #error "the aarch64 mixed packed VM (uirvm_a64_mixed.S): PAC_UIR_PACKED = 4 (float32x4)"
 #endif
 #elif defined(UIR_ASM)
-/* EXPERIMENTAL (branch asm): uir_rows in x86-64 assembly (uirvm_x64.s, assembled and linked beside
+/* EXPERIMENTAL: uir_rows in x86-64 assembly (uirvm_x64.s, assembled and linked beside
  * runner.c; AVX2 + FMA): the row loop, its dispatch on the opcode through a branch table, the program's
  * and the arena's pointers in registers, and every row but SOURCE and the kernels, which call the helpers
  * below (hidden: global for the assembly, not exported from a library). */
@@ -555,7 +555,7 @@ PAC_FN int uir_run(const uir_program *g, const uir_arena *a, const double *momen
 }
 
 #if defined(PAC_UIR_PACKED) && !defined(__CUDACC__)
-/* EXPERIMENTAL (branch asm, plans/uirvm-asm/PACKED.md): a block of a->ld points (lanes) of a SIMD chunk, as
+/* EXPERIMENTAL (plans/uirvm-asm/PACKED.md): a block of a->ld points (lanes) of a SIMD chunk, as
  * umami_pac.c's PAC_SIMD path calls a kernel. The arena holds the block (ld = the lanes, i = 0; zero before
  * the call); component j of leg l of lane k at momenta[(4 l + j) chunk + k], output h of lane k to
  * out[h chunk + k]. With UIR_ASM the rows run packed (uir_rows_packed, the lanes at once); without, the C

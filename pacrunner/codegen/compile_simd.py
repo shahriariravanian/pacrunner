@@ -802,7 +802,6 @@ class Assembler:
         return "@f_" + name.replace(":", "_").replace("-", "m")
 
     def application(self):
-        p = self.prog
         stack = self.T + self.b.size + self.extra + self.scratch_used + len(self.cslots) + self.results
         cfg = library.config()
         opts = cfg["options"]

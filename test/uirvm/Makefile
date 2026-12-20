@@ -19,7 +19,7 @@ endif
 ARCH ?= $(shell uname -m)
 AARCH64 = $(filter aarch64 arm64,$(ARCH))
 # FCMLA=1: the complex product as AArch64's FCMLA computes it (PAC_FCMLA, pacops.h): the C reference of the
-# aarch64 assembly VM (branch a64, plans/uirvm-asm/AARCH64.md), which ASM=1 on aarch64 builds with it
+# aarch64 assembly VM (plans/uirvm-asm/AARCH64.md), which ASM=1 on aarch64 builds with it
 FCMLA ?=
 ifeq ($(ASM),1)
 PACFLAGS += -DUIR_ASM
@@ -41,7 +41,7 @@ PACFLAGS += -DPAC_FUSED
 endif
 # the packed VM (experimental): ASM=avx2 (4 lanes) or avx512 (8), uirvm_x64_packed.S beside uirvm_x64.s;
 # PACKED=4 or 8 alone: the same lanes' path in C (uir_run_lanes on each lane: the reference for --lanes)
-# aarch64 (branch a64, AARCH64.md): ASM=neon the packed VM (uirvm_a64_packed.S, 2 lanes, with PAC_FCMLA; its
+# aarch64 (AARCH64.md): ASM=neon the packed VM (uirvm_a64_packed.S, 2 lanes, with PAC_FCMLA; its
 # reference: PACKED=2 FCMLA=1), MIXED=1 ASM=neon the mixed packed VM (uirvm_a64_mixed.S, 4 lanes; PACKED=4 MIXED=1)
 ifeq ($(ASM),neon)
 ifeq ($(MIXED),1)
