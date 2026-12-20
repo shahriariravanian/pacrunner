@@ -26,7 +26,8 @@ min(0.0, -0.0) (0.0 here, -0.0 in pacops), copysign(sqh, -0.0) at pt = 0 (+ here
     python -m pacrunner.simd.library        regenerates lib/ (needs symjit >= 2.29)
 
 The vertices, propagators and closures also come hand-compiled per instruction set, lib_hand_<isa>/
-(simd/handgen.py: the same trees and order of operations, lib/'s bits, the ISA's registers): fragment(name, isa)
+(simd/dagfrag.py: symjit's `dag` allocator, the same trees and order of operations, lib/'s bits, the ISA's
+registers): fragment(name, isa)
 takes them for a kernel of that ISA; PACRUNNER_SIMD_LIB=lib keeps lib/'s.
 """
 from __future__ import annotations
@@ -38,7 +39,7 @@ from pathlib import Path
 
 LIB = Path(__file__).with_name("lib")
 HAND_ISAS = ("avx2", "avx512", "neon")
-HAND_KINDS = ("vertex:", "propagator:", "closure:")      # the fragments handgen.py compiles
+HAND_KINDS = ("vertex:", "propagator:", "closure:")      # the fragments dagfrag.py compiles
 
 
 def hand_dir(isa: str) -> Path:
@@ -507,7 +508,7 @@ def fragment(name: str, isa: str | None = None) -> dict:
             path = hand_dir(isa) / file_of(name).name
             if not path.is_file():
                 raise LibraryError(f"no hand-compiled fragment {name!r} for {isa} ({path}); regenerate them: "
-                                   "python -m pacrunner.simd.handgen")
+                                   "python -m pacrunner.simd.dagfrag (symjit >= 2.30.1)")
             _cache[key] = json.loads(path.read_text())
         return _cache[key]
     if name not in _cache:

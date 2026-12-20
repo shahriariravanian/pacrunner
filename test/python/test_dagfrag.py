@@ -1,12 +1,13 @@
-"""The hand-compiled SIMD fragments (pacrunner/simd/handgen.py, lib_hand_<isa>/): up to date with handgen.py, and
-lib/'s bits: each fragment run by a small MIR interpreter (Python floats: IEEE doubles, the same operations
-one lane does) on random inputs equals lib/'s fragment bit for bit; the registers stay in the ISA's pool."""
+"""The SIMD fragments compiled per ISA (pacrunner/simd/dagfrag.py, lib_hand_<isa>/): up to date with symjit's `dag`
+(skipped with a symjit without the options `dag` and `avx512`, before 2.30.1), and lib/'s bits: each fragment run
+by a small MIR interpreter (Python floats: IEEE doubles, the same operations one lane does) on random inputs equals
+lib/'s fragment bit for bit; the registers stay in the ISA's pool."""
 import json
 import random
 import struct
 import unittest
 
-from pacrunner.simd import handgen, library as L
+from pacrunner.simd import dagfrag, library as L
 
 OPS = {"Plus": lambda a, b: a + b, "Minus": lambda a, b: a - b, "Times": lambda a, b: a * b,
        "Divide": lambda a, b: a / b}
@@ -63,24 +64,31 @@ def registers(frag):
     return out
 
 
-class TestHandgen(unittest.TestCase):
+def comparable(frag):
+    """a fragment without the version of the symjit that wrote it"""
+    return {k: v for k, v in frag.items() if k != "symjit_version"}
+
+
+class TestDagfrag(unittest.TestCase):
     def test_up_to_date(self):
-        for isa in handgen.POOLS:
+        if not dagfrag.supported():
+            self.skipTest("symjit without the options `dag` and `avx512` (before 2.30.1)")
+        for isa in dagfrag.POOLS:
             for name in filter(L.hand_compiled, L.catalogue()):
                 with self.subTest(isa=isa, fragment=name):
                     shipped = json.loads((L.hand_dir(isa) / L.file_of(name).name).read_text())
-                    self.assertEqual(shipped, json.loads(json.dumps(handgen.hand_fragment(name, isa))),
-                                     "regenerate: python -m pacrunner.simd.handgen")
+                    self.assertEqual(comparable(shipped), comparable(json.loads(json.dumps(dagfrag.fragment(name, isa)))),
+                                     "regenerate: python -m pacrunner.simd.dagfrag")
 
     def test_bits_of_lib(self):
         rng = random.Random(1)
-        for isa in handgen.POOLS:
+        for isa in dagfrag.POOLS:
             for name in filter(L.hand_compiled, L.catalogue()):
                 with self.subTest(isa=isa, fragment=name):
                     lib, hand = L.fragment(name), L.fragment(name, isa)
                     self.assertEqual(hand["inputs"], lib["inputs"])
                     self.assertEqual(hand["outputs"], lib["outputs"])
-                    self.assertLessEqual(registers(hand), set(handgen.POOLS[isa]))
+                    self.assertLessEqual(registers(hand), set(dagfrag.POOLS[isa]))
                     for _ in range(100):
                         xs = [rng.uniform(-2.0, 2.0) for _ in lib["inputs"]]
                         self.assertEqual([bits(y) for y in run(hand, xs)], [bits(y) for y in run(lib, xs)])
