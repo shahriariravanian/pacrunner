@@ -145,14 +145,14 @@ class Units(unittest.TestCase):
     def test_devices(self):
         self.assertEqual(umami.device_name("cuda_full"), "cuda_provider")
         with self.assertRaises(umami.UmamiError):
-            umami.build_umami_library("/nonexistent", None, None, {}, 1, [], device="tpu")
+            umami.umami_libraries("/nonexistent", "/nonexistent", "/nonexistent", device="tpu")
         with self.assertRaises(umami.UmamiError):
-            umami.build_umami_library("/nonexistent", None, None, {}, 1, [], precision="mixed")
+            umami.umami_libraries("/nonexistent", "/nonexistent", "/nonexistent", precision="mixed")
         # gpu: this system's GPU; metal builds on macOS only, before any work
         with mock.patch.object(umami._env.sys, "platform", "linux"):
             self.assertEqual(umami.device_name("gpu"), "cuda")
             with self.assertRaisesRegex(umami.UmamiError, "macOS only"):
-                umami.build_umami_library("/nonexistent", None, None, {}, 1, [], device="metal")
+                umami.umami_libraries("/nonexistent", "/nonexistent", "/nonexistent", device="metal")
             with self.assertRaisesRegex(umami.UmamiError, "macOS only"):
                 umami.build_metal_runtime("/nonexistent")
         with mock.patch.object(umami._env.sys, "platform", "darwin"):

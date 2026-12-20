@@ -5,7 +5,8 @@ writes in an mg7 output).
     a.id, a.producer_version, a.processes, a.particle_count, a.masses, a.channels, a.flavours(0), a.parameters
     process, momenta = a.validation_points()[0]
     stock = a.runtime(channel=0)                                  # the stock UMAMI library (built once)
-    provider = a.compile(device="cpu")                            # export + umami_libraries -> Provider
+    provider = a.compile("cpu")                                   # a profile: export + build -> Provider
+    provider = a.compile_umami(backend="cuda", precision="f64")   # or the build by its options
     stock(momenta[None], 0).matrix_element, provider.runtime(0)(momenta[None], 0).matrix_element
 
 The export and the stock library's build use the pyAmpliCol installation that produced the artifact
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import _env, _pyamplicol
+from . import _env, _options, _pyamplicol
 
 STAMP = "pacrunner-build.json"
 
@@ -232,46 +233,76 @@ class Artifact:
         self.pyamplicol().run(*args)
         return path
 
-    def default_folder(self, device="cpu", precision="f64", single=False):
-        """where compile puts the libraries by default: <parent>/.pacrunner-build/<artifact>/<provider>-<device>[-<precision>]
-        (-single: a single library)"""
-        device, precision = _env.compile_target(device, precision)
-        name = f"{self.provider}-{device}" + ("" if precision == "f64" else f"-{precision}") + ("-single" if single else "")
-        return self.path.parent / ".pacrunner-build" / self.path.name / name
+    def default_folder(self, profile="cpu", precision=None, **options):
+        """where compile(profile, precision, **options) puts the libraries by default:
+        <parent>/.pacrunner-build/<artifact>/<provider>-<the build's name> (BuildOptions.name)"""
+        return self._folder(_options.resolve(profile, precision, **options))
 
-    def compile(self, folder=None, device="cpu", precision="f64", parameters=None, interpreter=False, force=False,
-                single=False, fastmath=False):
-        """PacRunner's UMAMI libraries of this provider: the export (export()), then umami_libraries
-        (pacrunner.umami) into `folder` (default: default_folder()); returns the Provider. Skipped when
-        `folder` holds libraries of the same artifact, provider, parameters, device, precision, pacrunner
-        revision and symjit (its pacrunner-build.json), unless `force`. device: "cpu", "cpu-jit" (the CPU runner
-        made by symjit: a SIMD device's kernel as scalar code, the cpu bits), a SIMD device ("simd-avx2", "simd-avx512",
-        "simd-neon", "simd"), "cuda" (an NVIDIA GPU, a
-        CPU provider), "metal" (an Apple GPU, a CPU provider, macOS; always mixed f32/df64), "gpu" (this
-        system's: metal on macOS, cuda elsewhere), "cuda_provider" or its alias "cuda_full" (MadSpace's GPU
-        runtime); precision "f64", "mixed" (a GPU device) or "split" (a SIMD device). single: one library for the
-        provider (umami_libraries(..., single=True): the stock library's interface; cpu, cpu-jit, SIMD devices).
-        fastmath: the C compiled with -ffp-contract=fast (umami_libraries): faster, not the same bits."""
+    def _folder(self, options):
+        return self.path.parent / ".pacrunner-build" / self.path.name / f"{self.provider}-{options.name}"
+
+    def compile(self, profile=None, precision=None, *, device=None, interpreter=None, fastmath=None, folder=None,
+                parameters=None, force=False, toolchain=None, runtime=None, hierarchical=None, optimize=True, **options):
+        """compile_umami with the options `profile` stands for: "cpu" (the default), "simd", "cuda", "cuda-provider",
+        "metal", ... (pacrunner._options.PROFILES); `precision` and any other build option of compile_umami replace the
+        profile's. device=, interpreter= and fastmath= are the former arguments (deprecated: the builds they made)."""
+        options = _options.compile_options(profile, precision, device, interpreter, fastmath, **options)
+        return self.compile_umami(**options, folder=folder, parameters=parameters, force=force, toolchain=toolchain,
+                                  runtime=runtime, hierarchical=hierarchical, optimize=optimize)
+
+    def compile_umami(self, *, backend="cpu", madspace="cpu", vm=None, compiler=None, simd=None, precision=None,
+                      fused=None, single=False, parameters=None, folder=None, force=False, toolchain=None, runtime=None,
+                      hierarchical=None, optimize=True):
+        """PacRunner's UMAMI libraries of this provider, built as the options say; returns the Provider. An option
+        left None is the fastest build's on this machine; a build that does not exist is an error.
+
+        What the build is:
+          backend     "cpu", "cuda", "metal", or "gpu" (this system's): where the matrix elements are computed
+          madspace    "cpu", or "gpu" (cuda only): where MadSpace and the caller's arrays are
+          vm          True (the default): the UIR interpreter; False (the default with single): straight-line code
+          compiler    "asm" (the CPU's assembly VMs), "symjit" (its straight-line kernels) or "cc" (C, nvcc, Metal)
+          simd        True, False, or the instruction set: "avx2", "avx512", "neon" (CPU)
+          precision   "f64" (the CPU's default) or "mixed" (the GPUs')
+          fused       True (the default): fused multiply-adds where the build has them; False: the reference bits
+          single      True: one library for the provider, as pyAmpliCol's stock one (CPU, straight-line code)
+          hierarchical  straight-line GPU code in functions of at most so many rows (0: one function)
+          optimize    False: the programs as imported, not optimized (the same values)
+          parameters  the model's parameters {name: value} (default: the artifact's); a library refuses others
+        How it is made:
+          toolchain   {"cc", "cflags", "nvcc", "nvflags", "cuda_arch", "jobs"}: umami.Tools
+          runtime     {"gpu_slots", "gpu_memory"}: the GPU memory the libraries take
+          folder      where (default: default_folder()); libraries there of the same build, from the same pacrunner
+                      and symjit, are kept (pacrunner-build.json) unless `force`"""
+        from ._libraries import Provider
         from .kernels import require_symjit, symjit_fingerprint
-        from .umami import umami_libraries
+        from .umami import RUNTIME, TOOLCHAIN, Tools, build_libraries
+        options = _options.resolve_options(backend=backend, madspace=madspace, vm=vm, compiler=compiler, simd=simd,
+                                           precision=precision, fused=fused, single=single)
+        made = {}
+        for what, given, known in (("toolchain", toolchain, TOOLCHAIN), ("runtime", runtime, RUNTIME)):
+            given = {k: v for k, v in (given or {}).items() if v is not None}
+            unknown = sorted(set(given) - set(known))
+            if unknown:
+                raise _env.PacRunnerError(f"{what} {', '.join(unknown)}: {', '.join(known)}")
+            made.update(given)
+        if hierarchical and (options.vm or options.backend == "cpu"):
+            raise _env.PacRunnerError("hierarchical is straight-line GPU code's: backend='cuda' or 'metal', vm=False")
+        tools = Tools(**made, hierarchical=hierarchical or 0)
         require_symjit()   # symjit >= 2.30, before the export
         _env.c_sources()   # and the C sources
-        device, precision = _env.compile_target(device, precision)
-        from ._libraries import Provider
-        folder = Path(folder) if folder is not None else self.default_folder(device, precision, single)
-        stamp = {"artifact_id": self.id, "provider": self.provider, "device": device, "precision": precision,
-                 "single": bool(single),
-                 "interpreter": bool(interpreter), "parameters": dict(sorted((parameters or {}).items())),
+        folder = Path(folder) if folder is not None else self._folder(options)
+        stamp = {"artifact_id": self.id, "provider": self.provider, "options": options.as_dict(),
+                 "parameters": dict(sorted((parameters or {}).items())),
+                 "tools": {k: v for k, v in sorted(made.items()) if k != "jobs"},   # what changes the libraries
+                 "hierarchical": tools.hierarchical, "optimize": bool(optimize),
                  "pacrunner": source_revision(), "symjit": symjit_fingerprint()}   # the kernels' C
-        if fastmath:
-            stamp["fastmath"] = True
+        stamp = json.loads(json.dumps(stamp))   # as it is read back
         if not force and (folder / "umami_pac.json").is_file() and (folder / STAMP).is_file():
             if _read(folder / STAMP) == stamp and stamp["pacrunner"] is not None and not stamp["pacrunner"].endswith("+"):
                 return Provider(folder)
         folder.mkdir(parents=True, exist_ok=True)
         (folder / STAMP).unlink(missing_ok=True)
         export = self.export(folder / "export.json", parameters)
-        umami_libraries(export, self.metadata_path, folder, device=device, precision=precision, interpreter=interpreter,
-                        quiet=True, single=single, fastmath=bool(fastmath))
+        build_libraries(export, self.metadata_path, folder, options, tools=tools, optimize=bool(optimize), quiet=True)
         (folder / STAMP).write_text(json.dumps(stamp, indent=1))
         return Provider(folder)

@@ -21,7 +21,7 @@ import numpy as np
 from goldens import all_same_bits
 
 import pacrunner
-from pacrunner import _pyamplicol
+from pacrunner import _env, _options, _pyamplicol
 
 ARTIFACT = os.environ.get("PACRUNNER_TEST_ARTIFACT")
 
@@ -96,8 +96,10 @@ class Artifact(unittest.TestCase):
 
     def test_compile_is_the_stock_library(self):
         a = self.a
-        lib = a.compile(self.dir / "libs", device="cpu")
+        libs = {"folder": self.dir / "libs", "fused": False}   # unfused: the stock library's bits
+        lib = a.compile("cpu-straight", **libs)
         self.assertEqual((lib.device, lib.channels), ("cpu", a.channels))
+        self.assertEqual(lib.options, _options.resolve("cpu-straight", fused=False))
         momenta = np.stack([p for _, p in a.validation_points()])
         n = len(momenta)
         r = np.linspace(0.05, 0.95, n)
@@ -123,18 +125,28 @@ class Artifact(unittest.TestCase):
         # device="gpu" on macOS: the Metal libraries (mixed f32/df64), the stock library's values to
         # mixed precision
         if sys.platform == "darwin":
-            gpu = a.compile(self.dir / "libs-gpu", device="gpu")
+            gpu = a.compile("gpu", folder=self.dir / "libs-gpu")
             self.assertEqual((gpu.device, gpu.precision), ("metal", "mixed"))
             for c in range(a.channels):
                 for f in range(a.flavours(c)):
                     want = a.runtime(c)(momenta, f, random_helicity=r).matrix_element
                     got = gpu.runtime(c)(momenta, f, random_helicity=r).matrix_element
                     self.assertLess(float(np.max(np.abs(got / want - 1))), 1e-4, f"metal: channel {c} flavour {f}")
+        # the defaults (the fastest VM, fused), and compile as compile_umami with a profile's options
+        for provider in (a.compile_umami(folder=self.dir / "default"), a.compile(folder=self.dir / "default")):
+            self.assertEqual(provider.options, _options.resolve("cpu"))
+        mixed = a.compile_umami(precision="mixed", folder=self.dir / "mixed") if _env.simd_devices() else None
+        for (p, error) in ((provider, 1e-9), (mixed, 1e-3)):
+            for c in range(a.channels if p else 0):
+                for f in range(a.flavours(c)):
+                    want = a.runtime(c)(momenta, f, random_helicity=r).matrix_element
+                    got = p.runtime(c)(momenta, f, random_helicity=r).matrix_element
+                    self.assertLess(float(np.max(np.abs(got / want - 1))), error, f"{p.options}: {c} {f}")
         # unchanged: the stamp skips the build; force rebuilds
         stamp = (self.dir / "libs" / "pacrunner-build.json").stat().st_mtime_ns
-        a.compile(self.dir / "libs", device="cpu")
+        a.compile("cpu-straight", **libs)
         self.assertEqual((self.dir / "libs" / "pacrunner-build.json").stat().st_mtime_ns, stamp)
-        a.compile(self.dir / "libs", device="cpu", force=True)
+        a.compile("cpu-straight", **libs, force=True)
         self.assertNotEqual((self.dir / "libs" / "pacrunner-build.json").stat().st_mtime_ns, stamp)
 
 

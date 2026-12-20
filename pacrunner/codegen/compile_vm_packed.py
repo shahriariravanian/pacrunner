@@ -176,23 +176,22 @@ def packed_mixed_c(prog: Lowered, lanes: int, splits: dict = None) -> str:
     return "\n".join(out)
 
 
-def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
+def add_packed_mixed(folder, prog: Lowered, isa: str, inline: bool = True, split_kernels: bool = True) -> tuple[list[Path], list[str]]:
     """the mixed packed VM's files in an interpreter folder (plans/uirvm-asm/SPLIT.md): kernel.h, runner.c's
     mixed part (packed_mixed_c) and uir_stubs.inc (the f64 kernels inlined: inline_stub_mixed;
-    PACRUNNER_UIR_INLINE=0: none); returns (objects: none, the flags of the inlined stubs)"""
-    import os
+    inline=False: none; split_kernels=False: every kernel in f64); returns (objects: none, the flags of the inlined stubs)"""
     import symjit
     from ..simd import elf
     folder = Path(folder)
     lanes = MIXED_LANES[isa]
     codes, splits, sdata = {}, {}, []
     flags, kbytes = [], 0
-    if os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0" and isa == "neon":
+    if inline and isa == "neon":
         # aarch64 (AARCH64.md step 7): the split kernels (compile_vm_split.inline_splits_a64; in the C
         # too) where they inline, the other stubs' f64 kernels by halves (inline_stub_a64_mixed)
         from .compile_simd import SimdError, kernel_fragment
         from .compile_vm_split import application
-        if os.environ.get("PACRUNNER_UIR_MIXED_KERNELS", "split") == "split":
+        if split_kernels:
             from .compile_vm_split import inline_splits_a64, stub_splits
             splits, sdata = inline_splits_a64(prog, stub_splits(prog), folder)
         for n, stub in enumerate(prog.stubs):
@@ -208,8 +207,8 @@ def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[
             if done:
                 (folder / "uir_stubs.inc").write_text(text)
                 flags = ["-DUIR_STUBS", f"-DUIR_STUBS_COUNT={len(prog.stubs)}", f"-DUIR_KSTACK_BYTES={kbytes}"]
-    if os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0" and isa != "neon":
-        if os.environ.get("PACRUNNER_UIR_MIXED_KERNELS", "split") == "split":
+    if inline and isa != "neon":
+        if split_kernels:
             # the split kernels (compile_vm_split.py): only the stubs that inline are split, in the C too
             from .compile_vm_split import inline_splits, stub_splits
             splits, sdata = inline_splits(prog, stub_splits(prog), isa, LANES[isa], folder)
@@ -238,11 +237,10 @@ def add_packed_mixed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[
     return [], flags
 
 
-def add_packed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
+def add_packed(folder, prog: Lowered, isa: str, inline: bool = True) -> tuple[list[Path], list[str]]:
     """the packed VM's files in an interpreter folder (see the module); returns the kernels' objects and the
     flags of the inlined stubs (uir_stubs.inc, where symjit lists the kernels: inline_stubs;
-    PACRUNNER_UIR_INLINE=0: none)"""
-    import os
+    inline=False: none)"""
     import symjit
     from ..simd import elf
     from .compile_simd import jit_kernel
@@ -254,7 +252,7 @@ def add_packed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
         from .compile_vm_split import application
         for stub in prog.stubs:
             k = stub.kernel
-            if k.name in codes or os.environ.get("PACRUNNER_UIR_INLINE", "1") == "0":
+            if k.name in codes or not inline:
                 continue
             try:
                 codes[k.name] = application({**kernel_fragment(k), "symjit_version": None})
@@ -289,7 +287,7 @@ def add_packed(folder, prog: Lowered, isa: str) -> tuple[list[Path], list[str]]:
         codes[k.name] = app
         frame = max(frame, elf.stack_bytes(app, lanes))
     flags, kbytes = [], 0
-    if codes and os.environ.get("PACRUNNER_UIR_INLINE", "1") != "0":
+    if codes and inline:
         text, kbytes, done = inline_stubs(prog, codes, isa, lanes, folder)
         if done:
             kbytes = (kbytes + 63) // 64 * 64

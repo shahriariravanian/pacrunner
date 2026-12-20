@@ -8,12 +8,10 @@ Skipped without symjit >= 2.30 (the kernels' MIR); the builds also without cc an
     python -m unittest discover -s test/python -p test_codegen.py
 """
 
-import os
 import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
 
 from goldens import FIXTURE_EXPORTS, golden_sets
@@ -86,9 +84,8 @@ class MakeTest(unittest.TestCase):
                 for (optimized, leaf_rows) in ((False, 0), (True, 0), (True, 3), (True, 100)):
                     prog = uir.optimize(ls[k]) if optimized else ls[k]
                     out = Path(work) / f"{k}-{optimized}-{leaf_rows}"
-                    with mock.patch.dict(os.environ, {"PACRUNNER_HIERARCHICAL": str(leaf_rows)}):
-                        codegen.compile(out, prog, examples=codegen.Examples.of(ls[k], refs[k]), interpreter=True,
-                                        straight_rows=True)
+                    codegen.compile(out, prog, examples=codegen.Examples.of(ls[k], refs[k]), interpreter=True,
+                                    straight_rows=True, leaf_rows=leaf_rows)
                     source = (out / "runner.c").read_text()
                     self.assertIn("#define UIR_STRAIGHT", source)
                     self.assertEqual("uir_straight_0_0(" in source, leaf_rows > 0)
@@ -98,7 +95,7 @@ class MakeTest(unittest.TestCase):
                                   f"program {k} (optimized {optimized}, leaf_rows {leaf_rows}): not bit for bit RustiCol's")
 
     def test_hierarchical_leaves(self):
-        """the leaves of a hierarchical kernel (PACRUNNER_HIERARCHICAL): every row once, in order, at most
+        """the leaves of a hierarchical kernel (leaf_rows): every row once, in order, at most
         `leaf_rows` per leaf, no cut in a vertex sum"""
         from pacrunner.codegen.compile_straight import leaves, row_calls
         l = uir.optimize(uir.load_recurrence_export(FIXTURE_EXPORTS / "pp_3j.json")[0])

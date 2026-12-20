@@ -223,7 +223,8 @@ def compile_vm_run(w: CodeWriter, prog: Lowered, b: ArenaIndex) -> None:
     w.emit("#endif")
 
 
-def compile_interpreter(path, prog: Lowered, examples: Optional[Examples] = None, straight_rows: bool = False):
+def compile_interpreter(path, prog: Lowered, examples: Optional[Examples] = None, straight_rows: bool = False,
+                        leaf_rows: int = 0):
     """the interpreter's folder; `straight_rows` (the cuda-straight device): the same
     program and entries, but uir_rows runs the rows as straight-line code (compile_straight.py)"""
     validate(prog)
@@ -242,7 +243,7 @@ def compile_interpreter(path, prog: Lowered, examples: Optional[Examples] = None
             from .compile_straight import straight_rows as rows_c
             w.emit('#include "uirstraight.c"')
             w.newline()
-            w.emit_lines(rows_c(prog))
+            w.emit_lines(rows_c(prog, leaf_rows=leaf_rows))
             w.newline()
         compile_vm_run(w, prog, b)
     finally:

@@ -416,12 +416,11 @@ class Units(unittest.TestCase):
 
     def test_folder_names(self):
         from pacrunner._mad import library_folder_name
+        from pacrunner._options import resolve
         with self.machine("x86_64", "avx2 fma avx512f avx512dq"):
-            self.assertEqual(library_folder_name("simd"), "pacrunner-simd-avx512")
-            self.assertEqual(library_folder_name("simd", "split"), "pacrunner-simd-avx512-split")
-            self.assertEqual(library_folder_name("simd-avx2-split"), "pacrunner-simd-avx2-split")
-        with self.machine("aarch64"):
-            self.assertEqual(library_folder_name("simd-split"), "pacrunner-simd-neon-split")
+            self.assertEqual(library_folder_name(resolve("simd")), "pacrunner-simd")
+            self.assertEqual(library_folder_name(resolve("simd", "split")), "pacrunner-simd-mixed")
+            self.assertEqual(library_folder_name(resolve("simd-avx2-split")), "pacrunner-simd-avx2-mixed")
 
 
 if __name__ == "__main__":

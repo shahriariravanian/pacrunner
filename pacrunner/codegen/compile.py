@@ -45,13 +45,13 @@ def factor(i: int) -> str:
 
 
 def compile(path, prog: Lowered, examples: Optional[Examples] = None, interpreter: bool = False,
-            straight_rows: bool = False):
+            straight_rows: bool = False, leaf_rows: int = 0):
     """the folder `path` for program `prog` (see the module); returns `path`. `straight_rows` (with
     `interpreter`): the interpreter's folder with the rows as straight-line code
-    (compile_straight.py), the GPU baseline of the cuda-straight device"""
+    (compile_straight.py), the GPU baseline of the cuda-straight device; `leaf_rows`: in functions of at most so many"""
     if interpreter:
         from .compile_vm import compile_interpreter
-        return compile_interpreter(path, prog, examples=examples, straight_rows=straight_rows)
+        return compile_interpreter(path, prog, examples=examples, straight_rows=straight_rows, leaf_rows=leaf_rows)
     if straight_rows:
         raise CompileError("straight_rows is the interpreter's folder: interpreter=True")
     validate(prog)

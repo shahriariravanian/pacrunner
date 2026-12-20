@@ -213,7 +213,7 @@ def _metal_text(name: str, prog: Lowered) -> str:
     return text
 
 
-def metal_source(prog: Lowered, straight_rows: bool = False) -> str:
+def metal_source(prog: Lowered, straight_rows: bool = False, leaf_rows: int = 0) -> str:
     """runner.metal: the whole source of the program (straight_rows: UIR_STRAIGHT, its rows as
     straight-line code after the stubs: uirstraight.metal and compile_straight.py's function)"""
     out = [f"// {prog.process} {prog.colour}: the program's Metal source, by PacRunner's compile_metal\n",
@@ -239,7 +239,7 @@ def metal_source(prog: Lowered, straight_rows: bool = False) -> str:
         out.append("\n// ---- c/metal/uirstraight.metal ----\n")
         out.append(_metal_text("uirstraight.metal", prog))
         out.append("\n// ---- the rows as straight-line code (compile_straight.py) ----\n")
-        out.append(rows_msl(prog, metal=True))
+        out.append(rows_msl(prog, metal=True, leaf_rows=leaf_rows))
     return "".join(out)
 
 
@@ -314,13 +314,13 @@ clean:
 """
 
 
-def compile_metal(path, prog: Lowered, straight_rows: bool = False):
+def compile_metal(path, prog: Lowered, straight_rows: bool = False, leaf_rows: int = 0):
     """the folder of `prog` for Metal (see the module); returns `path`. `straight_rows` (device
     metal-straight): the same program and entries, its rows as straight-line code"""
     validate(prog)
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
-    source = metal_source(prog, straight_rows)
+    source = metal_source(prog, straight_rows, leaf_rows)
     program = metal_program(prog)
     (path / "runner.metal").write_bytes(source.encode("utf-8"))
     (path / "program.bin").write_bytes(program)

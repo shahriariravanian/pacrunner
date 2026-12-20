@@ -25,7 +25,7 @@ import numpy as np
 
 from goldens import golden_sets
 
-from pacrunner import _env, kernels, umami
+from pacrunner import _env, _options, kernels, umami
 
 HAVE_SYMJIT = kernels.symjit_problem() is None
 HAVE_CC = shutil.which("cc") is not None
@@ -252,13 +252,15 @@ class Replace(unittest.TestCase):
         self.stock = tree(self.artifact / "API" / "umami")
         self.calls = []
 
-        def compile(a, folder, device, precision, parameters=None, force=False, single=False, **kw):
-            self.calls.append((a.provider, Path(folder), device, precision, parameters, single))
+        def compile_umami(a, folder=None, parameters=None, force=False, **options):
+            o = _options.resolve_options(**options)
+            (device, precision) = _options.former_names(o)
+            self.calls.append((a.provider, Path(folder), device, precision, parameters, o.single))
             Path(folder).mkdir(parents=True, exist_ok=True)
             (Path(folder) / "libumami.so").write_bytes(b"pacrunner " + device.encode())
         from unittest import mock
         from pacrunner import _artifacts
-        self.patch = mock.patch.object(_artifacts.Artifact, "compile", compile)
+        self.patch = mock.patch.object(_artifacts.Artifact, "compile_umami", compile_umami)
         self.patch.start()
 
     def tearDown(self):

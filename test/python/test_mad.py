@@ -57,25 +57,25 @@ class ParamCard(unittest.TestCase):
         os.unlink(f.name)
 
     def test_folder_names(self):
-        self.assertEqual([_mad.library_folder_name(*v) for v in (("cpu", "f64"), ("cuda", "f64"), ("cuda", "mixed"),
-                                                                 ("cuda_provider", "mixed"))],
-                         ["pacrunner", "pacrunner-cuda", "pacrunner-cuda-mixed", "pacrunner-cuda_provider-mixed"])
+        from pacrunner._options import resolve
+        self.assertEqual([_mad.library_folder_name(resolve(*v)) for v in (("cpu",), ("cpu-straight",), ("cuda",),
+                                                                          ("cuda", "f64"), ("cuda_full",))],
+                         ["pacrunner-cpu", "pacrunner-cpu-straight", "pacrunner-cuda", "pacrunner-cuda-f64",
+                          "pacrunner-cuda-provider"])
         # gpu is this system's GPU with MadSpace on the CPU; metal is always mixed (no f64), macOS only
         with unittest.mock.patch.object(_env.sys, "platform", "linux"):
             self.assertEqual(_env.compile_target("gpu"), ("cuda", "f64"))
-            self.assertEqual(_mad.library_folder_name("gpu", "f64"), "pacrunner-cuda")
+            self.assertEqual(_mad.library_folder_name(resolve("gpu")), "pacrunner-cuda")
             with self.assertRaisesRegex(pacrunner.PacRunnerError, "macOS only"):
                 _env.compile_target("metal")
         with unittest.mock.patch.object(_env.sys, "platform", "darwin"):
             for device in ("metal", "gpu"):
                 self.assertEqual(_env.compile_target(device, "f64"), ("metal", "mixed"))
-                self.assertEqual(_mad.library_folder_name(device, "f64"), "pacrunner-metal-mixed")
+                self.assertEqual(_mad.library_folder_name(resolve(device)), "pacrunner-metal")
         with self.assertRaisesRegex(pacrunner.PacRunnerError, "device 'opencl'"):
             _env.compile_target("opencl")
         with self.assertRaisesRegex(pacrunner.PacRunnerError, "needs a GPU device"):
             _env.compile_target("cpu", "mixed")
-        # cuda_full is cuda_provider: the same folder (one build)
-        self.assertEqual(_mad.library_folder_name("cuda_full", "mixed"), "pacrunner-cuda_provider-mixed")
         self.assertEqual(pacrunner._env.device_name("cuda_full"), "cuda_provider")
 
 
@@ -95,7 +95,7 @@ class OutputRuns(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.out = pacrunner.Output(OUTPUT)
-        cls.libs = cls.out.compile(device="cpu")
+        cls.libs = cls.out.compile("cpu", fused=False)   # the reference bits: the stock library's
         cls.stock_xs, cls.stock_events = stock_run(OUTPUT)
 
     def test_layout(self):
@@ -165,7 +165,7 @@ class OutputRuns(unittest.TestCase):
                 self.assertTrue(same.all(), name)
 
     def test_run_all_on_pacrunner(self):
-        r = self.out.run(device="cpu", log=tempfile.mktemp(suffix=".log"))
+        r = self.out.run(profile="cpu", fused=False, log=tempfile.mktemp(suffix=".log"))
         self.assertEqual(r.cross_section, self.stock_xs)
         self.check_events(r, lambda larger: np.ones_like(larger))
 

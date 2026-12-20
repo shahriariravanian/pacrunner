@@ -9,7 +9,7 @@
  * in the same order, so the values are the interpreter's bit for bit. Kernel rows stay interpreted
  * (run_kernel on the row's word in the table): their stubs are the interpreter's. */
 
-/* the leaf and inner functions of a hierarchical kernel (PACRUNNER_HIERARCHICAL): kept out of line,
+/* the leaf and inner functions of a hierarchical kernel (compile_umami's `hierarchical`): kept out of line,
  * so the compiler sees functions of at most `leaf_rows` rows instead of one of every row */
 #if defined(__CUDACC__)
 #define UIR_NOINLINE __noinline__

@@ -6,9 +6,9 @@ pyAmpliCol subprocesses.
     s = out.subprocess("A1_pp_zj")              # or SubProcess("OUTPUT") when it has one
     s.processes, s.channels, s.flavours(0), s.parameters, s.artifact    # an Artifact
     stock = s.runtime(channel=0)                # lib/libamplicol_<name>_<provider>.so at the param card's parameters
-    provider = s.compile(device="cpu")          # -> Provider in OUTPUT/lib/pacrunner[-device[-precision]]/<name>_<provider>
+    provider = s.compile("cpu")                 # -> Provider in OUTPUT/lib/pacrunner-<profile>/<name>_<provider>
     provider.run()                              # generate_events on it (the other subprocesses stock)
-    out.run(device="cpu")                       # every subprocess compiled (when needed) and run on PacRunner
+    out.run(profile="cpu")                      # every subprocess compiled (when needed) and run on PacRunner
 
 Nomenclature: an output holds one or more processes (`generate`, `add process`), MadGraph splits them
 into subprocesses (SubProcesses/<name>, one pyAmpliCol artifact each); an artifact's provider (`p0`, ...)
@@ -19,7 +19,7 @@ import json
 import re
 from pathlib import Path
 
-from . import _env
+from . import _env, _options
 from ._artifacts import Artifact
 
 
@@ -65,13 +65,15 @@ def card_parameters(param_card, references):
     return out
 
 
-def library_folder_name(device="cpu", precision="f64"):
-    """lib/<this>/<name>: pacrunner (cpu, f64), pacrunner-<device>[-<precision>] (cuda_full: cuda_provider's;
-    gpu: this system's GPU; metal: always -mixed)"""
-    device, precision = _env.compile_target(device, precision)
-    if device == "cpu" and precision == "f64":
-        return "pacrunner"
-    return f"pacrunner-{device}" + ("" if precision == "f64" else f"-{precision}")
+def _parts(options):
+    """(the build options, how it is made) of compile's keywords"""
+    build = {k: v for k, v in options.items() if k in _options.CHOICES}
+    return build, {k: v for k, v in options.items() if k not in _options.CHOICES}
+
+
+def library_folder_name(options):
+    """lib/<this>/<name> of a build (BuildOptions): pacrunner-<its name>"""
+    return f"pacrunner-{options.name}"
 
 
 class Output:
@@ -141,16 +143,20 @@ class Output:
         """every subprocess, with every provider: [SubProcess]"""
         return [self.subprocess(lib) for n in self.names for lib in sorted(self.entries[n])]
 
-    def compile(self, device="cpu", precision="f64", interpreter=False, force=False):
+    def compile(self, profile=None, precision=None, **options):
         """every subprocess's Provider (SubProcess.compile): [Provider]"""
-        return [s.compile(device, precision, interpreter=interpreter, force=force) for s in self.subprocesses()]
+        return [s.compile(profile, precision, **options) for s in self.subprocesses()]
 
-    def run(self, providers=None, device="cpu", precision="f64", args=None, in_process=False, log=None):
+    def compile_umami(self, **options):
+        """every subprocess's Provider (SubProcess.compile_umami): [Provider]"""
+        return [s.compile_umami(**options) for s in self.subprocesses()]
+
+    def run(self, providers=None, profile=None, precision=None, args=None, in_process=False, log=None, **options):
         """generate_events on PacRunner's providers: `providers` (of this output; default: every
-        subprocess's, compiled for `device` and `precision` when needed); see Provider.run"""
+        subprocess's, compile(profile, precision, **options), built when needed); see Provider.run"""
         from . import _mgrun
         if providers is None:
-            providers = self.compile(device, precision)
+            providers = self.compile(profile, precision, **options)
         for p in providers:
             if p.output != self.path:
                 raise _env.PacRunnerError(f"{p.folder}: a provider of {p.output}, not of {self.path}")
@@ -254,23 +260,33 @@ class SubProcess:
             raise IndexError(f"UMAMI channel {channel}: there are {self.channels}")
         return self.stock().runtime(channel, threads)
 
-    def provider_folder(self, device="cpu", precision="f64"):
-        """where compile() puts the Provider: OUTPUT/lib/pacrunner[-device[-precision]]/<library_name>"""
-        return self.output.path / "lib" / library_folder_name(device, precision) / self.library_name
+    def provider_folder(self, profile="cpu", precision=None, **options):
+        """where compile(profile, precision, **options) puts the Provider: OUTPUT/lib/pacrunner-<build>/<library_name>"""
+        return self._folder(_options.resolve(profile, precision, **options))
 
-    def compile(self, device="cpu", precision="f64", interpreter=False, force=False):
-        """PacRunner's build of the provider, exported at the param card's parameters (the values
-        MadGraph7 sets: a library refuses others), in provider_folder(); returns the Provider. Skipped
-        when built already for the same card (the stamp)."""
-        from ._libraries import Provider
-        self.artifact.compile(self.provider_folder(device, precision), device, precision, parameters=self.parameters,
-                              interpreter=interpreter, force=force)
-        return Provider(self.provider_folder(device, precision))
+    def _folder(self, options):
+        return self.output.path / "lib" / library_folder_name(options) / self.library_name
 
-    def compiled(self, device="cpu", precision="f64"):
-        """the Provider compiled already (no build)"""
+    def compile(self, profile=None, precision=None, *, device=None, interpreter=None, fastmath=None, **options):
+        """compile_umami with the options `profile` stands for, as Artifact.compile"""
+        (build, how) = _parts(options)
+        return self.compile_umami(**_options.compile_options(profile, precision, device, interpreter, fastmath, **build), **how)
+
+    def compile_umami(self, **options):
+        """PacRunner's build of the provider (Artifact.compile_umami, whose keywords it takes, but `parameters` and
+        `folder`): exported at the param card's parameters (the values MadGraph7 sets: a library refuses others), in
+        provider_folder(); returns the Provider. Skipped when built already for the same card (the stamp)."""
+        for k in ("parameters", "folder"):
+            if k in options:
+                raise _env.PacRunnerError(f"{k}: an output's providers are built at its param card, in its lib folder "
+                                          f"(SubProcess.artifact.compile_umami({k}=...) elsewhere)")
+        folder = self._folder(_options.resolve_options(**_parts(options)[0]))
+        return self.artifact.compile_umami(**options, parameters=self.parameters, folder=folder)
+
+    def compiled(self, profile="cpu", precision=None, **options):
+        """the Provider compile(profile, precision, **options) made already (no build)"""
         from ._libraries import Provider
-        folder = self.provider_folder(device, precision)
+        folder = self.provider_folder(profile, precision, **options)
         if not (folder / "umami_pac.json").is_file():
             raise _env.PacRunnerError(f"{folder}: not compiled (SubProcess.compile)")
         return Provider(folder)

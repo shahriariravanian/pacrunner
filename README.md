@@ -219,8 +219,8 @@ The `precision` option is `f64` (the default) on every device except the Metal o
 A SIMD device, or `cpu-jit`, builds only on a machine whose CPU has its instruction set: symjit
 compiles the kernels for the CPU it runs on.
 
-The straight-line GPU devices make one large function of a program's rows. `PACRUNNER_HIERARCHICAL=N`
-(N ≥ 2; 0 or unset: off) splits it into a tree of functions of at most N calls each (leaves of N
+The straight-line GPU devices make one large function of a program's rows. `compile_umami(..., hierarchical=N)`
+(N ≥ 2; 0, the default: off; `--hierarchical N`) splits it into a tree of functions of at most N calls each (leaves of N
 consecutive rows, not inlined on CUDA), which keeps the compiler's work and the stack frame small for long
 programs; the calls and their order are the same, and so are the values.
 

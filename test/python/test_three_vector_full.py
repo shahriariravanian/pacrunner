@@ -19,13 +19,11 @@ reference points by the pyAmpliCol of MadGraph7 main dbcca73194 (tools/fixtures/
 
 import dataclasses
 import json
-import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import numpy as np
 
@@ -143,9 +141,8 @@ class CRunner(unittest.TestCase):
                 for (optimized, leaf_rows) in ((False, 0), (True, 0), (True, 17)):
                     prog = uir.optimize(ls[k]) if optimized else ls[k]
                     out = Path(work) / f"{k}-{optimized}-{leaf_rows}"
-                    with mock.patch.dict(os.environ, {"PACRUNNER_HIERARCHICAL": str(leaf_rows)}):
-                        codegen.compile(out, prog, examples=codegen.Examples.of(ls[k], refs[k]), interpreter=True,
-                                        straight_rows=True)
+                    codegen.compile(out, prog, examples=codegen.Examples.of(ls[k], refs[k]), interpreter=True,
+                                    straight_rows=True, leaf_rows=leaf_rows)
                     r = subprocess.run(["make", "-s", "test", "CFLAGS=-O1"], cwd=out, capture_output=True, text=True)
                     with self.subTest(program=k, optimized=optimized, leaf_rows=leaf_rows):
                         self.assertEqual(r.returncode, 0, f"{r.stdout}{r.stderr}")

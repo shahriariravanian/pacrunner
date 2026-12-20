@@ -10,7 +10,7 @@ are the interpreter's bit for bit. Kernel rows call the interpreter's run_kernel
 the program's table (their stubs are the interpreter's), so the program must encode in one-word rows
 (check_interpretable), as for the interpreter.
 
-Hierarchical kernels: leaf_rows (argument, else PACRUNNER_HIERARCHICAL; 0: off) makes the rows a tree
+Hierarchical kernels: leaf_rows (compile_umami's `hierarchical`; 0: off) makes the rows a tree
 of functions, none with more than `leaf_rows` calls: leaves of at most `leaf_rows` consecutive rows
 (noinline: UIR_NOINLINE, so the compiler sees small functions instead of one of every row), cut only
 where no vertex sum is open (a leaf has its own accumulator), and as many layers above them as that
@@ -19,8 +19,6 @@ same bits. On Metal the functions may be inlined (MSL has no noinline).
 """
 
 from __future__ import annotations
-
-import os
 
 from ..uir import Lowered, Opcode, PhysicalType, describe, is_kernel, reads_momenta, source_fields
 from .common import CompileError
@@ -44,12 +42,11 @@ NONE_EMBEDDING = 0x3ff
 NONE_FACTOR = 0x3f
 
 
-def hierarchical_leaf_rows() -> int:
-    """PACRUNNER_HIERARCHICAL: a hierarchical kernel's rows per leaf function (0, unset: one function)"""
-    s = os.environ.get("PACRUNNER_HIERARCHICAL", "").strip()
-    n = int(s) if s else 0
-    if n < 0 or n == 1:
-        raise CompileError(f"PACRUNNER_HIERARCHICAL={s}: 0 (off) or at least 2")
+def check_leaf_rows(leaf_rows) -> int:
+    """`leaf_rows`, a hierarchical kernel's rows per leaf function (0 or None: one function), checked"""
+    n = leaf_rows or 0
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0 or n == 1:
+        raise CompileError(f"hierarchical={leaf_rows!r}: 0 (off) or at least 2")
     return n
 
 
@@ -135,7 +132,7 @@ def leaves(rows: list[tuple[list[str], bool]], leaf_rows: int) -> list[list[list
     for (lines, open_after) in rows:
         if len(run) == leaf_rows:            # full: cut at the last safe point; the rest are one open sum
             if last_safe == 0:
-                raise CompileError(f"a vertex sum of more than {leaf_rows} rows (PACRUNNER_HIERARCHICAL)")
+                raise CompileError(f"a vertex sum of more than {leaf_rows} rows (hierarchical)")
             out.append(run[:last_safe])
             run, last_safe = run[last_safe:], 0
         run.append(lines)
@@ -146,11 +143,10 @@ def leaves(rows: list[tuple[list[str], bool]], leaf_rows: int) -> list[list[list
     return out
 
 
-def straight_rows(prog: Lowered, metal: bool = False, leaf_rows: int | None = None) -> str:
+def straight_rows(prog: Lowered, metal: bool = False, leaf_rows: int = 0) -> str:
     """uir_straight_rows for `prog` (C, or Metal's signature with `metal`); leaf_rows: a hierarchical
     kernel (see the module)"""
-    if leaf_rows is None:
-        leaf_rows = hierarchical_leaf_rows()
+    leaf_rows = check_leaf_rows(leaf_rows)
     if metal:
         params, args = ("thread const uir_program &g, thread const uir_arena &a, device float2 *out, uint out_step",
                         "g, a, out, out_step")

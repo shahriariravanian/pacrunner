@@ -9,6 +9,7 @@ import hashlib
 import json
 import platform
 import sys
+import warnings
 from dataclasses import asdict, dataclass, replace
 
 from . import _env
@@ -119,19 +120,27 @@ def _flag(option, value, default):
     return value
 
 
-def resolve(profile: str = "cpu", precision=None, **options) -> BuildOptions:
-    """The build `profile` names, with `precision` and `options` (BuildOptions' fields) in place of its own; None
-    leaves an option as the profile has it, or to its default. A build that does not exist, or that this machine
-    cannot make, is a PacRunnerError: no option is changed silently."""
-    name = PROFILE_ALIASES.get(profile, profile)
-    if name not in PROFILES:
-        raise PacRunnerError(f"profile {profile!r}: one of {', '.join(PROFILES)}")
+def profile_options(profile: str = "cpu", precision=None, **options) -> dict:
+    """the keywords of compile_umami that `profile` stands for, with `precision` and `options` in place of its own
+    (None leaves an option as the profile has it)"""
+    name = PROFILE_ALIASES.get(profile, profile) if isinstance(profile, str) else profile
+    if not isinstance(name, str) or name not in PROFILES:
+        raise PacRunnerError(f"profile {str(profile)!r}: one of {', '.join(PROFILES)}")
+    return {**PROFILES[name], **{k: v for k, v in {**options, "precision": precision}.items() if v is not None}}
+
+
+def resolve_options(**options) -> BuildOptions:
+    """The build of compile_umami's keywords (BuildOptions' fields), None or absent: the default. A build that
+    does not exist, or that this machine cannot make, is a PacRunnerError: no option is changed silently."""
     unknown = sorted(set(options) - set(CHOICES))
     if unknown:
         raise PacRunnerError(f"unknown build options {', '.join(unknown)}: {', '.join(CHOICES)}")
-    asked = dict(PROFILES[name])
-    asked.update({k: v for k, v in {**options, "precision": precision}.items() if v is not None})
-    return _resolve(asked)
+    return _resolve({k: v for k, v in options.items() if v is not None})
+
+
+def resolve(profile: str = "cpu", precision=None, **options) -> BuildOptions:
+    """the build compile(profile, precision, **options) makes"""
+    return resolve_options(**profile_options(profile, precision, **options))
 
 
 def _resolve(asked: dict, here: bool = True) -> BuildOptions:
@@ -242,3 +251,43 @@ def from_device(device: str, precision: str = "f64", *, interpreter: bool = Fals
     else:
         fused = bool(fastmath)
     return _resolve({**asked, "precision": precision, "fused": fused, "single": bool(single)}, here)
+
+
+def compile_options(profile=None, precision=None, device=None, interpreter=None, fastmath=None, stacklevel=3, **options) -> dict:
+    """compile's arguments as compile_umami's keywords: the profile's (default "cpu") with `precision` and `options` in
+    place of its own; or, with a DeprecationWarning, the build that device=, interpreter= and fastmath= made"""
+    if device is None and interpreter is None and fastmath is None:
+        return profile_options(profile or "cpu", precision, **options)
+    warnings.warn("device=, interpreter= and fastmath= are deprecated: compile(profile) (pacrunner._options.PROFILES) or "
+                  "compile_umami(backend=..., vm=..., fused=...)", DeprecationWarning, stacklevel=stacklevel)
+    if profile is not None:
+        raise PacRunnerError(f"profile {str(profile)!r} with device=, interpreter= or fastmath=: one or the other")
+    single = options.pop("single", None)
+    given = sorted(k for k, v in options.items() if v is not None)
+    if given:
+        raise PacRunnerError(f"{', '.join(given)} with device=, interpreter= or fastmath=: compile_umami's keywords only")
+    return from_device(device or "cpu", precision or "f64", interpreter=bool(interpreter), fastmath=bool(fastmath),
+                       single=bool(single)).as_dict()
+
+
+def former_names(o: BuildOptions) -> tuple:
+    """(device, precision): the former names nearest to a build, in umami_pac.json for its readers ("cuda_provider"
+    is what a MadGraph7 run asks for); every CPU VM is "cpu", and "split" a SIMD device's mixed"""
+    if o.backend != "cpu":
+        device = "cuda_provider" if o.madspace == "gpu" else o.backend + ("" if o.vm else "-straight")
+        return device, o.precision
+    if o.compiler != "symjit":
+        return "cpu", o.precision
+    return (f"simd-{o.simd}" if o.simd else "cpu-jit"), ("split" if o.precision == "mixed" else o.precision)
+
+
+def from_table(table: dict) -> "BuildOptions | None":
+    """the build of an umami_pac.json: its "options", else what its device, precision and fastmath say (None: an
+    older experimental build they do not describe)"""
+    if "options" in table:
+        return BuildOptions(**table["options"])
+    try:
+        return from_device(table["device"], table.get("precision", "f64"), fastmath=bool(table.get("fastmath")),
+                           single=bool(table.get("single")), here=False)
+    except PacRunnerError:
+        return None

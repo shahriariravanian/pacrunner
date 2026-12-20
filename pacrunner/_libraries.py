@@ -22,7 +22,7 @@ import json
 import os
 from pathlib import Path
 
-from . import _env, _runtime
+from . import _env, _options, _runtime
 
 
 def exported_parameters(export_path, artifact=None):
@@ -72,8 +72,8 @@ class Provider:
     output         the MadGraph7 output it lies in (OUTPUT/lib/pacrunner[-device]/<name>), else None
     name           the folder's name (in an output: the stock library's, lib/libamplicol_<name>.so)
     table          umami_pac.json, as read (the stock library's: one library, every flavour on it)
-    device         what they were built for: "cpu", "cuda", "cuda_provider", "metal"
-    precision      "f64" or "mixed"
+    options        the build (BuildOptions: backend, vm, simd, ...; None for the stock library)
+    device, precision   the former names of the build: "cpu", "simd-avx2", "cuda", "cuda_provider", ...; "f64" ...
     particle_count the provider's particles
     channels       the UMAMI channels' count
     library_count  the libraries' count
@@ -82,6 +82,7 @@ class Provider:
 
     def __init__(self, folder):
         self.table, self.folder = read_table(folder)
+        self.options = _options.from_table(self.table)
         self.device = self.table["device"]
         self.precision = self.table.get("precision", "f64")
         self.particle_count = int(self.table["particle_count"])
@@ -118,6 +119,7 @@ class Provider:
         self.output = _env.mg7_output_of(self.folder)
         self.name = name or library.stem
         self.stock = True
+        self.options = None
         self.single = False
         self._load_with = os.fspath(self.artifact)   # the stock library reads the artifact's model
         self._remap = remap
@@ -168,7 +170,7 @@ class Provider:
     @property
     def context_device(self):
         """the MadSpace device of these libraries' context: "cuda" for CUDA providers, else "cpu" """
-        return "cuda" if self.device == "cuda_provider" else "cpu"
+        return "cuda" if self.options is not None and self.options.madspace == "gpu" else "cpu"
 
     def context(self, threads=None):
         """the madspace.Context for these libraries (made once per process and thread count)"""

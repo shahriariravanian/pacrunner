@@ -47,7 +47,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import _env
+from . import _env, _options
 from ._artifacts import Artifact, source_revision
 
 STOCK = "umami.stock"          # API/<this>: the stock bundle, kept
@@ -182,7 +182,8 @@ def _replace_one(path: Path, device, precision, param_card, parameters, force) -
         else:
             params = None   # the artifact's defaults
         folder = umami / FOLDER / p
-        a.compile(folder, device, precision, parameters=params, force=force, single=True)
+        a.compile_umami(**_options.from_device(device, precision, single=True).as_dict(), folder=folder, parameters=params,
+                        force=force)
         built[p] = {"library": a.metadata["provider"]["library"], "folder": f"{FOLDER}/{p}",
                     "parameters": params or {}}
     if not is_ours(umami):   # a stock bundle in API/umami (the first replacement, or regenerated since): kept whole

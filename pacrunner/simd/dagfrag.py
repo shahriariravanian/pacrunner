@@ -1,7 +1,7 @@
 """The SIMD fragments compiled per instruction set: library.py's vertices, propagators and closures (+, ×, ÷ only:
 library.HAND_KINDS) compiled by symjit's `dag` allocator (symjit >= 2.31.0) for the ISA's registers, written to
-lib_hand_<isa>/. The kernels of an ISA take these (library.fragment(name, isa)); PACRUNNER_SIMD_LIB=lib keeps
-lib/'s. They replace the fragments of handgen.py, our own fragment compiler (pacrunner <= 0.7), whose algorithm
+lib_hand_<isa>/. The kernels of an ISA take these (library.fragment(name, isa)); library.HAND_FRAGMENTS = False
+keeps lib/'s. They replace the fragments of handgen.py, our own fragment compiler (pacrunner <= 0.7), whose algorithm
 symjit's `dag` option took over:
 
   - the trees' operations in their order (pacops'): the outputs are lib/'s bit for bit;
