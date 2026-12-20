@@ -66,9 +66,9 @@ def _profiles() -> dict:
     p = {
         "cpu": {},
         "cpu-mixed": mixed,
-        "cpu-scalar": {"simd": False},
-        "cpu-asm": {"compiler": "asm", "simd": False},
-        "cpu-cc": {"compiler": "cc"},
+        "cpu-scalar": {"vm": True, "simd": False},   # vm by name: refused with single=True, as the other VMs' profiles
+        "cpu-asm": {**vm, "simd": False},
+        "cpu-cc": {"vm": True, "compiler": "cc"},
         "cpu-straight": {"vm": False, "compiler": "cc"},
         "cpu-jit": {**straight, "simd": False},
     }

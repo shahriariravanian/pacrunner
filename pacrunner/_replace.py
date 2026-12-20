@@ -150,7 +150,7 @@ def single_options(profile=None, precision=None, device=None, **options) -> _opt
         raise _env.PacRunnerError("replace_lib builds a single library: single=True")
     if device is not None and precision is None and _env.device_name(device) in _env.SIMD_DEVICES:
         precision = "split"
-    return _options.resolve_options(**_options.compile_options(profile, precision, device, stacklevel=5, **options))
+    return _options.resolve_options(**_options.compile_options(profile, precision, device, stacklevel=4, **options))
 
 
 def _replace_one(path: Path, options: _options.BuildOptions, param_card, parameters, force, how: dict) -> dict:

@@ -353,6 +353,8 @@ class Replace(unittest.TestCase):
             replace_lib(self.artifact, single=False)
         with self.assertRaises(_env.PacRunnerError):   # no VM in a single library
             replace_lib(self.artifact, "cpu-cc")
+        with self.assertRaises(_env.PacRunnerError):
+            replace_lib(self.artifact, vm=True)
         with self.assertRaises(_env.PacRunnerError):   # a param card outside an mg7 output
             replace_lib(self.artifact, param_card=str(self.artifact / "artifact.json"))
         with self.assertRaises(_env.PacRunnerError):

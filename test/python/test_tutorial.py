@@ -192,7 +192,12 @@ class ArtifactSnippets(unittest.TestCase):
         skip_device(self, device)
         if snippet == "pac_cuda_provider.py" and not has_cupy():
             self.skipTest("no CuPy")
-        self.assertEqual(run_snippet(snippet, self.folder), expected(snippet))
+        got, want = run_snippet(snippet, self.folder), expected(snippet)
+        if want.startswith("about "):   # mixed precision: the value within its tolerance, not its digits
+            got, want = (float(re.search(r"\[(\S+)\]", x).group(1)) for x in (got, want))
+            self.assertLess(abs(got / want - 1), 2e-6, f"{got}, not about {want}")
+        else:
+            self.assertEqual(got, want)
 
     def test_pac_stock(self):
         self.check("pac_stock.py")
@@ -232,11 +237,17 @@ class OutputSnippets(unittest.TestCase):
     def test_cross_section_cuda(self):
         skip_device(self, "cuda")
         xs, _ = self.stock_run()
-        # the GPU matrix elements in f64 are the stock library's bits at the card's alpha_s; the
+        # the snippet's build, the default one, is mixed precision
+        got = float(run_snippet("cross_section_cuda.py", self.folder))
+        self.assertLess(abs(got - xs), 2e-6 * abs(xs), f"{got} vs the stock {xs}")
+        # in f64, not fused, the GPU matrix elements are the stock library's bits at the card's alpha_s; the
         # default scale is dynamic, and the libraries scale by (alpha_s / alpha_s0)^power where the
         # stock library evaluates at alpha_s: an ulp per event, ~1e-14 on the cross section
-        got = float(run_snippet("cross_section_cuda.py", self.folder))
-        self.assertLess(abs(got - xs), 1e-12 * abs(xs), f"{got} vs the stock {xs}")
+        f64 = Path(self.tmp.name) / "cross_section_cuda_f64.py"
+        f64.write_text((TUTORIAL / "cross_section_cuda.py").read_text().replace(
+            'a.compile("cuda")', 'a.compile("cuda-f64", fused=False)'))
+        got = float(run_snippet(f64, self.folder))
+        self.assertLess(abs(got - xs), 1e-12 * abs(xs), f"f64: {got} vs the stock {xs}")
 
     def test_cross_section_cuda_provider(self):
         skip_device(self, "cuda_provider")
