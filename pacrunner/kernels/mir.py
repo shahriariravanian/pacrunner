@@ -1,5 +1,5 @@
-"""A symjit kernel's MIR from symjit's application JSON (symjit ≥ 2.30, format "symjit-application"
-v1 or v2; symjit's rust/mir/json.rs): `read_mir(sjb bytes)` calls `symjit.mir_json(bytes, "json-complex")`, which reads
+"""A symjit kernel's MIR from symjit's application JSON (symjit ≥ 2.31.2, format "symjit-application"
+v1 to v3; symjit's rust/mir/json.rs): `read_mir(sjb bytes)` calls `symjit.mir_json(bytes, "json-complex")`, which reads
 the saved application without compiling it and writes its MIR of real operations (a complex model's
 complexified, LoadComplex/SaveComplex and ComplexBi kept). This replaces pac-julia's sjb.jl and
 complexify.jl.
@@ -148,6 +148,15 @@ class IfElse(Instruction):
 
 
 @dataclass(frozen=True)
+class Select(Instruction):
+    """IfElse with its condition, a mask, in a register (symjit 2.31.2)"""
+    dst: Reg
+    cond: Reg
+    true_val: Reg
+    false_val: Reg
+
+
+@dataclass(frozen=True)
 class Label(Instruction):
     label: str
 
@@ -192,7 +201,7 @@ class ComplexBi(Instruction):
 
 
 INSTRUCTIONS = {cls.__name__: cls for cls in (Nop, End, Uni, Bi, Mov, Load, Save, LoadComplex, SaveComplex, LoadConst, LoadArgs,
-                                              SaveArgs, Call, Fused, IfElse, Label, Branch, BranchIf, LoadMath, LoadConstMath,
+                                              SaveArgs, Call, Fused, IfElse, Select, Label, Branch, BranchIf, LoadMath, LoadConstMath,
                                               ComplexBi)}
 
 
@@ -250,10 +259,11 @@ def double(bits: str) -> float:
 # ---- the kernel ---------------------------------------------------------------------------------------------
 
 FORMAT = "symjit-application"
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 # format 2 (symjit 2.29.5) adds the writer (`producer`), the called functions' kinds (`calls`) and
-# `opt_ext` in the options (when not 0); the program and the MIR are as in format 1
-FORMAT_VERSIONS = (1, 2)
+# `opt_ext` in the options (when not 0); the program and the MIR are as in format 1. Format 3
+# (symjit 2.31.2) is a MIR with a Select, Min or Max: symjit writes the others as format 2
+FORMAT_VERSIONS = (1, 2, 3)
 
 
 @dataclass(frozen=True)
@@ -281,7 +291,7 @@ class Mir:
 
 
 def parse_mir(text: Union[str, bytes, dict]) -> Mir:
-    """a Mir from symjit's application JSON (format "symjit-application" v1 or v2: the program in
+    """a Mir from symjit's application JSON (format "symjit-application" v1 to v3: the program in
     `program`, the MIR in `mir`)"""
     d = text if isinstance(text, dict) else json.loads(text)
     if d.get("format") == "symjit-mir":
@@ -301,8 +311,8 @@ def parse_mir(text: Union[str, bytes, dict]) -> Mir:
                symjit_version=str(d["symjit_version"]))
 
 
-SYMJIT_REQUIRED = (2, 30, 0)
-SYMJIT_INSTALL = "python -m pip install 'symjit>=2.30.0', or conda install -c conda-forge 'symjit>=2.30'"
+SYMJIT_REQUIRED = (2, 31, 2)
+SYMJIT_INSTALL = "python -m pip install 'symjit>=2.31.2', or conda install -c conda-forge 'symjit>=2.31.2'"
 
 
 def symjit_version() -> Optional[str]:
@@ -322,7 +332,7 @@ def _version_tuple(v: str) -> Optional[tuple]:
 
 
 def symjit_problem() -> Optional[str]:
-    """why the imported symjit will not do (not installed, older than 2.30, or without mir_json),
+    """why the imported symjit will not do (not installed, older than 2.31.2, or without mir_json),
     or None"""
     v = symjit_version()
     need = f"pacrunner needs symjit >= {'.'.join(map(str, SYMJIT_REQUIRED))}: {SYMJIT_INSTALL}"

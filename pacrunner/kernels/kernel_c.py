@@ -28,7 +28,7 @@ import numpy as np
 
 from .._literal import julia_repr, julia_repr_f32
 from .mir import (Bi, Branch, BranchIf, Call, ComplexBi, End, Fused, IfElse, Instruction, Label, Load, LoadComplex, LoadConst,
-                  LoadConstMath, LoadMath, Loc, Mir, Mov, Nop, Reg, Save, SaveComplex, Uni, read_mir)
+                  LoadConstMath, LoadMath, Loc, Mir, Mov, Nop, Reg, Save, SaveComplex, Select, Uni, read_mir)
 
 
 class KernelCError(ValueError):
@@ -111,6 +111,8 @@ BI_C: dict[str, Callable[[str, str], str]] = {
     "Equal": lambda a, b: f"sj_mask({a} == {b})", "NotEqual": lambda a, b: f"sj_mask({a} != {b})",
     "And": lambda a, b: f"sj_and({a}, {b})", "AndNot": lambda a, b: f"sj_andnot({a}, {b})",
     "Or": lambda a, b: f"sj_or({a}, {b})", "Xor": lambda a, b: f"sj_xor({a}, {b})",
+    # symjit's rule on every target (not fmin's: b for a NaN)
+    "Min": lambda a, b: f"{a} < {b} ? {a} : {b}", "Max": lambda a, b: f"{a} > {b} ? {a} : {b}",
 }
 
 FUSED_C: dict[str, Callable[[str, str, str], str]] = {
@@ -233,6 +235,8 @@ class _Writer:
             self.complex_bi(i)
         elif isinstance(i, IfElse):
             self.line(f"{self.used(i.dst)} = {self.at(i.cond)} != 0.0 ? {self.used(i.true_val)} : {self.used(i.false_val)};")
+        elif isinstance(i, Select):
+            self.line(f"{self.used(i.dst)} = {self.used(i.cond)} != 0.0 ? {self.used(i.true_val)} : {self.used(i.false_val)};")
         elif isinstance(i, Label):
             self.line(f"{label_c(i.label)}:;")
         elif isinstance(i, Branch):
@@ -567,9 +571,10 @@ class _MixedWriter:
             self.bi(i.op, reg_c(i.dst), reg_c(i.s1), t)
         elif isinstance(i, ComplexBi):
             self.complex_bi(i)
-        elif isinstance(i, IfElse):
+        elif isinstance(i, (IfElse, Select)):
             lang = self.lang
-            self.step(reg_c(i.dst), [reg_c(i.true_val), reg_c(i.false_val), loc_c(i.cond, 0)], "select",
+            cond = reg_c(i.cond) if isinstance(i, Select) else loc_c(i.cond, 0)
+            self.step(reg_c(i.dst), [reg_c(i.true_val), reg_c(i.false_val), cond], "select",
                       lambda a, _t: f"{_condition(lang, a[2])} ? {a[0]} : {a[1]}")
         elif isinstance(i, Label):
             self.ctrl(f"{label_c(i.label)}:;")

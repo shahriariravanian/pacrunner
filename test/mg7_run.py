@@ -34,7 +34,7 @@ PACRUNNER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PACRUNNER)
 from pacrunner import _options  # noqa: E402  (no numpy, no symjit: MadGraph7's python may have neither)
 
-# the python that builds the libraries (pacrunner and symjit >= 2.30): PACRUNNER_PYTHON, else this one
+# the python that builds the libraries (pacrunner and symjit >= 2.31.2): PACRUNNER_PYTHON, else this one
 PYTHON = os.environ.get("PACRUNNER_PYTHON", sys.executable)
 
 

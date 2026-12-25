@@ -43,7 +43,7 @@ def application(frag: dict) -> dict:
                            "simd_branch": True})
     version = frag["symjit_version"] or library.fragment(library.catalogue()[0])["symjit_version"]
     return {
-        "format": "symjit-application", "format_version": 1, "symjit_version": version,
+        "format": "symjit-application", "format_version": 3, "symjit_version": version,
         "program": {"config": cfg, "count_states": len(frag["inputs"]), "count_params": 0, "count_obs": frag["outputs"],
                     "count_diffs": 0, "count_loops": 0,
                     "builder": {"consts": frag["consts"], "count_loops": 0, "count_stack": frag["count_stack"], "ft": []}},
@@ -137,7 +137,7 @@ def fragment_c(frag: dict, fname: str, ty: str) -> str:
             if e is None:
                 raise SplitError(f"{fname}: the operation {op}")
             body.append(f"{loc(a['dst'])} = {e};")
-        elif kind == "IfElse":
+        elif kind in ("IfElse", "Select"):
             c, t, f = loc(a["cond"]), loc(a["true_val"]), loc(a["false_val"])
             body.append(f"{loc(a['dst'])} = {F}(({B}({c}) & {B}({t})) | (~{B}({c}) & {B}({f})));")
         else:
