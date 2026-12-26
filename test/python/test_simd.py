@@ -22,6 +22,7 @@ Skipped without the corpus (goldens), symjit >= 2.31.2, cc, or (Umami, Objects) 
 
 import ctypes
 import json
+import platform
 import re
 import subprocess
 import shutil
@@ -95,6 +96,8 @@ class Library(unittest.TestCase):
             library.fragment("vertex:five_vector:set")
 
     @unittest.skipUnless(HAVE_SYMJIT, "no symjit >= 2.31.2")
+    @unittest.skipUnless(platform.machine().lower() in ("x86_64", "amd64"), "lib/ is written on x86-64 (elsewhere symjit "
+                         "fuses no loads: other instructions)")
     def test_compiled_again(self):
         names = ["vertex:three_vector:add", "propagator:weyl_a", "closure:4", "wave:massive_vector:0",
                  "wave:dirac:anti:1:massive"]
