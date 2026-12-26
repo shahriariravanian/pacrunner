@@ -13,7 +13,7 @@ for MadGraph7 and MadSpace. Two layers:
     program as C) and pacrunner.umami (the UMAMI libraries; also `python -m pacrunner.umami`).
 
 Setup: this repository cloned and installed with `python -m pip install -e .` (or not editable),
-symjit >= 2.30 (a pip requirement, or from conda-forge: the kernels' MIR), a C compiler (nvcc for the
+symjit >= 2.31.2 (a pip requirement, or from conda-forge: the kernels' MIR), a C compiler (nvcc for the
 GPU), a MadGraph7 checkout with MadSpace for running libraries:
 
     import pacrunner

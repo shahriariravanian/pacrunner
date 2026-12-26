@@ -786,7 +786,7 @@ def build_libraries(export, metadata, dir, options: BuildOptions, *, tools: Tool
     "single": true) and the programs ("programs"; per channel "flavor_programs")."""
     if options.backend == "metal":
         _require_macos()
-    kernels.require_symjit()   # symjit >= 2.30 (the kernels' MIR), before any work
+    kernels.require_symjit()   # symjit >= 2.31.2 (the kernels' MIR), before any work
     tools = dataclasses.replace(tools, cflags=tuple(_cflags(tools.cflags, tools.cc)))   # the default ones found once
     (device, precision) = _options.former_names(options)
     export_path = os.path.abspath(export) if isinstance(export, (str, os.PathLike)) else None   # or an export already read
@@ -864,7 +864,7 @@ def build_libraries(export, metadata, dir, options: BuildOptions, *, tools: Tool
 
 def main(argv=None) -> int:
     """python -m pacrunner.umami EXPORT METADATA DIR [options]: build_libraries from the command line (a
-    python with pacrunner and symjit >= 2.30, for scripts that run in another one, such as MadGraph7's);
+    python with pacrunner and symjit >= 2.31.2, for scripts that run in another one, such as MadGraph7's);
     prints umami_pac.json's path (an error: its message, exit status 1). --help lists the options"""
     import argparse
     argv = list(sys.argv[1:] if argv is None else argv)

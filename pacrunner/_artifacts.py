@@ -288,7 +288,7 @@ class Artifact:
         if hierarchical and (options.vm or options.backend == "cpu"):
             raise _env.PacRunnerError("hierarchical is straight-line GPU code's: backend='cuda' or 'metal', vm=False")
         tools = Tools(**made, hierarchical=hierarchical or 0)
-        require_symjit()   # symjit >= 2.30, before the export
+        require_symjit()   # symjit >= 2.31.2, before the export
         _env.c_sources()   # and the C sources
         folder = Path(folder) if folder is not None else self._folder(options)
         stamp = {"artifact_id": self.id, "provider": self.provider, "options": options.as_dict(),

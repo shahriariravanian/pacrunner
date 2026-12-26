@@ -1,5 +1,5 @@
 """pacrunner.kernels: the symjit kernels of a recurrence export as C. Their MIR comes from symjit's MIR
-JSON (mir.py, symjit >= 2.30), the C from kernel_c.py (pac-julia's kernel_c.jl), the MSL of the Metal
+JSON (mir.py, symjit >= 2.31.2), the C from kernel_c.py (pac-julia's kernel_c.jl), the MSL of the Metal
 runner from kernel_msl.py (kernel_msl.jl).
 
     from pacrunner import kernels, uir

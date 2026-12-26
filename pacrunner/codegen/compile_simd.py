@@ -810,7 +810,7 @@ class Assembler:
         tail = ([{"Branch": {"label": "@success"}}] + self.bodies) if self.bodies else []
         version = library.fragment(library.catalogue()[0])["symjit_version"]
         return {
-            "format": "symjit-application", "format_version": 1, "symjit_version": version,
+            "format": "symjit-application", "format_version": 3, "symjit_version": version,
             "program": {"config": cfg, "count_states": self.count_states(), "count_params": 0, "count_obs": self.count_obs(),
                         "count_diffs": 0, "count_loops": 0,
                         "builder": {"consts": self.consts, "count_loops": 0, "count_stack": stack, "ft": []}},
