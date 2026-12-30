@@ -44,5 +44,5 @@ matrix element, one run each with `PAC_UMAMI_TIMER` (`test/umami_timer.c`; summe
 so a GPU variant's includes threads waiting for the shared GPU); C, for `cuda-provider`, whose calls return
 once queued on MadSpace's stream: its libraries on synchronized 64k-event batches
 (`test/bench_libraries.py`, best of 5), marked `*` in the table. The table also gives each variant's
-cross section against stock's and whether its events are stock's or the reference C's bit for bit (the symjit builds'
-and the x86-64 VMs' in f64 are).
+cross section against stock's and whether its events are stock's or the reference C's bit for bit (the x86-64 VMs'
+and, with `-unfused`, the symjit builds' in f64 are).

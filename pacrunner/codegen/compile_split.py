@@ -121,16 +121,16 @@ class Plan:
         return self.splits[k], (k, tuple(static))
 
 
-def _rnorm() -> dict:
+def _rnorm(fused: bool = False) -> dict:
     """1 / (((k0 k0 - k1 k1) - k2 k2) - k3 k3), as the f64 propagator fragment computes it"""
     m = Mir([f"k{j}" for j in range(4)], 1, "rnorm")
     k = [m.input(f"k{j}") for j in range(4)]
     norm = m.sub(m.sub(m.sub(m.mul(k[0], k[0]), m.mul(k[1], k[1])), m.mul(k[2], k[2])), m.mul(k[3], k[3]))
     m.output(0, m.div(m.const(1.0), norm))
-    return m.fragment()
+    return m.fragment(fused)
 
 
-def _propagator_split(kind: str) -> dict:
+def _propagator_split(kind: str, fused: bool = False) -> dict:
     """the f64 propagator fragment (simd/library.py) with its 1 / k·k an input (r) and k rounded (kr)"""
     n = 4 if kind == "vector" else 2
     names = [f"c{j}.{q}" for j in range(n) for q in ("re", "im")] + [f"k{j}" for j in range(4)] + ["r", "f.re", "f.im"]
@@ -152,7 +152,7 @@ def _propagator_split(kind: str) -> dict:
     for j, z in enumerate(out):
         m.output(2 * j, z.re)
         m.output(2 * j + 1, z.im)
-    return m.fragment()
+    return m.fragment(fused)
 
 
 def a_called(name: str) -> bool:
@@ -164,8 +164,8 @@ def a_called(name: str) -> bool:
 class SplitA(Assembler):
     """kernel A (f64): the forms, then each transfer into its output"""
 
-    def __init__(self, prog: Lowered, plan: Plan, isa: Optional[str] = None):
-        super().__init__(prog, a_called, isa)
+    def __init__(self, prog: Lowered, plan: Plan, isa: Optional[str] = None, fused: bool = False):
+        super().__init__(prog, a_called, isa, fused)
         self.plan = plan
 
     def count_obs(self) -> int:
@@ -177,7 +177,7 @@ class SplitA(Assembler):
     def frag(self, name):
         if name == "rnorm":
             if name not in self.frags:
-                self.frags[name] = _rnorm()
+                self.frags[name] = _rnorm(self.fused)
             return self.frags[name]
         if name.startswith("kernel:") and name.endswith(":A"):
             return self.frags[name]
@@ -244,8 +244,8 @@ class SplitA(Assembler):
 class SplitB(Assembler):
     """kernel B (f32: symjit's f32 twin of it): the rows on the transfers, every constant folded in f32"""
 
-    def __init__(self, prog: Lowered, plan: Plan, isa: Optional[str] = None):
-        super().__init__(prog, called, isa)
+    def __init__(self, prog: Lowered, plan: Plan, isa: Optional[str] = None, fused: bool = False):
+        super().__init__(prog, called, isa, fused)
         self.plan = plan
         self.extra = len(plan.items)    # the transfers copied to Stack slots: a subroutine's arguments
                                         # are slot numbers (LoadArgs ultra), not Mem
@@ -268,7 +268,7 @@ class SplitB(Assembler):
     def frag(self, name):
         if name.endswith(":split"):
             if name not in self.frags:
-                self.frags[name] = _propagator_split(name.split(":")[1])
+                self.frags[name] = _propagator_split(name.split(":")[1], self.fused)
             return self.frags[name]
         if name.startswith("kernel:") and name.endswith(":B"):
             return self.frags[name]
@@ -427,14 +427,14 @@ class SplitB(Assembler):
             self.save(dim, 1)
 
 
-def split_applications(prog: Lowered, isa: Optional[str] = None):
+def split_applications(prog: Lowered, isa: Optional[str] = None, fused: bool = False):
     """(A's application, B's application, the B constants' f32 check, the transfers). symjit's f32
     twin of B (`dump(.., "simd-f32")`) rounds its constants to f32: they are f32 values already (folded
     in f32), checked here, so that the rounding changes none"""
     plan = Plan(prog)
-    a = SplitA(prog, plan, isa)
+    a = SplitA(prog, plan, isa, fused)
     app_a = a.assemble()
-    b = SplitB(prog, plan, isa)
+    b = SplitB(prog, plan, isa, fused)
     app_b = b.assemble()
     for c in app_b["mir"]["consts"]:
         x = struct.unpack("<d", struct.pack("<Q", int(c, 16)))[0]

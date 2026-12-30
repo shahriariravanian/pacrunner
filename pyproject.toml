@@ -43,6 +43,7 @@ cuda = ["cupy-cuda13x"]
 # (pacrunner.c*: the C sources as data, packages for setuptools only: common, CUDA, Metal)
 packages = ["pacrunner", "pacrunner.uir", "pacrunner.kernels", "pacrunner.codegen", "pacrunner.simd", "pacrunner.simd.lib",
             "pacrunner.simd.lib_hand_avx2", "pacrunner.simd.lib_hand_avx512", "pacrunner.simd.lib_hand_neon",
+            "pacrunner.simd.lib_fused_avx2", "pacrunner.simd.lib_fused_avx512", "pacrunner.simd.lib_fused_neon",
             "pacrunner.c", "pacrunner.c.cuda", "pacrunner.c.metal"]
 
 [tool.setuptools.package-data]
@@ -50,6 +51,9 @@ packages = ["pacrunner", "pacrunner.uir", "pacrunner.kernels", "pacrunner.codege
 "pacrunner.simd.lib_hand_avx2" = ["*.json"]
 "pacrunner.simd.lib_hand_avx512" = ["*.json"]
 "pacrunner.simd.lib_hand_neon" = ["*.json"]
+"pacrunner.simd.lib_fused_avx2" = ["*.json"]
+"pacrunner.simd.lib_fused_avx512" = ["*.json"]
+"pacrunner.simd.lib_fused_neon" = ["*.json"]
 "pacrunner.c" = ["*"]
 "pacrunner.c.cuda" = ["*"]
 "pacrunner.c.metal" = ["*"]
