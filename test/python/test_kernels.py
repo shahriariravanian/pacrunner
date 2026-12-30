@@ -1,4 +1,4 @@
-"""pacrunner.kernels: the kernels' MIR through symjit's MIR JSON (symjit >= 2.30) and their C.
+"""pacrunner.kernels: the kernels' MIR through symjit's MIR JSON (symjit >= 2.31.2) and their C.
 
 - the C of every kernel of the golden sets (goldens.py) equals pac-julia's, byte for byte, in full
   and in mixed precision, and so does its MSL (kernel_msl, the Metal runner's; or the refusal);
@@ -7,7 +7,7 @@
   -0 too: the C compiler may fold a negated fma, goldens.zero_sign_blind);
 - julia_repr against Julia's repr (test/data/julia_repr.txt), and the C of hand-made MIR.
 
-Skipped without symjit >= 2.30 (symjit.mir_json); the native comparison also without cc.
+Skipped without symjit >= 2.31.2 (symjit.mir_json); the native comparison also without cc.
 
     python -m unittest discover -s test/python -p test_kernels.py
 """
@@ -28,7 +28,7 @@ from pacrunner import kernels, uir
 from pacrunner._literal import julia_repr, julia_repr_f32
 from pacrunner.kernels.kernel_c import df64_pair, f32_msl
 
-HAVE_MIR_JSON = kernels.symjit_problem() is None   # symjit >= 2.30 (its native library's version)
+HAVE_MIR_JSON = kernels.symjit_problem() is None   # symjit >= 2.31.2 (its native library's version)
 if HAVE_MIR_JSON:
     import symjit
 CC = shutil.which("cc")
@@ -38,7 +38,7 @@ def _double(h: str) -> float:
     return struct.unpack("<d", struct.pack("<Q", int(h, 16)))[0]
 
 
-@unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.30 (symjit.mir_json)")
+@unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.31.2 (symjit.mir_json)")
 class Goldens(unittest.TestCase):
     def test_kernel_c(self):
         compared = 0
@@ -67,7 +67,7 @@ class Goldens(unittest.TestCase):
         self.assertEqual(kernels.read_mir(k.application), kernels.parse_mir(symjit.mir_json(k.application)))
 
 
-@unittest.skipUnless(HAVE_MIR_JSON and CC, "no symjit >= 2.30 or no cc")
+@unittest.skipUnless(HAVE_MIR_JSON and CC, "no symjit >= 2.31.2 or no cc")
 class Native(unittest.TestCase):
     """the C against symjit's native kernel (the reference sjb2obj's libraries were in pac-julia)"""
 
@@ -256,8 +256,74 @@ class HandMade(unittest.TestCase):
 
 
 
+class Selects(unittest.TestCase):
+    """format 3's instructions, Select, Min and Max (symjit 2.31.2)"""
+
+    LOADS = [{"Load": {"dst": {"Gen": 0}, "loc": {"Mem": 0}}}, {"Load": {"dst": {"Gen": 1}, "loc": {"Mem": 1}}}]
+    # mem[2] = mem[0] <= mem[1] ? mem[1] : mem[0], the result over its condition
+    SELECT = LOADS + [
+        {"Bi": {"op": "LittleThanEqual", "dst": {"Gen": 2}, "s1": {"Gen": 0}, "s2": {"Gen": 1}}},
+        {"Select": {"dst": {"Gen": 2}, "cond": {"Gen": 2}, "true_val": {"Gen": 1}, "false_val": {"Gen": 0}}},
+        {"Save": {"src": {"Gen": 2}, "loc": {"Mem": 2}}}]
+    MINMAX = LOADS + [
+        {"Bi": {"op": "Min", "dst": {"Gen": 2}, "s1": {"Gen": 0}, "s2": {"Gen": 1}}},
+        {"Bi": {"op": "Max", "dst": {"Gen": 3}, "s1": {"Gen": 0}, "s2": {"Gen": 1}}},
+        {"Save": {"src": {"Gen": 2}, "loc": {"Mem": 2}}}, {"Save": {"src": {"Gen": 3}, "loc": {"Mem": 3}}}]
+
+    @staticmethod
+    def app(code):
+        d = json.loads(_mir_json([*code, "End"]))
+        return {**d, "format_version": 3, "symjit_version": "2.31.2"}
+
+    @unittest.skipUnless(HAVE_MIR_JSON and CC, "no symjit >= 2.31.2 or no cc")
+    def test_bits_of_symjit(self):
+        import numpy as np
+        from pacrunner.codegen import compile_vm_split as vs
+        special = [0.0, -0.0, 1.5, -2.0, float("inf"), float("-inf"), float("nan"), 1e-310]
+        points = [(x, y) for x in special for y in special]
+        for name, code, nout in (("select", self.SELECT, 1), ("minmax", self.MINMAX, 2)):
+            frag = {"name": name, "inputs": ["x0", "x1"], "outputs": nout, "count_stack": 80, "consts": [],
+                    "symjit_version": "2.31.2", "code": code}
+            f = symjit.load_json(json.dumps(vs.application(frag)))
+            mir = kernels.parse_mir(self.app(code))
+            fns = [kernels.kernel_c("full", mir), kernels.kernel_c_mixed("mixed", mir)]
+            text = "#include <stdint.h>\n#include <math.h>\n" + kernels.KERNEL_PRELUDE + "\n".join(fns)
+            text += f"\nint c_full(double *m) {{ return full(m); }}\nint c_mixed(double *m) {{ return mixed(m); }}\n"
+            if name == "select":
+                text += vs.C_HELPERS + vs.fragment_c(frag, "frag", "double")
+                text += "\nint c_frag(double *m) { frag(m, m + 2); return 0; }\n"
+            with tempfile.TemporaryDirectory() as work:
+                src, so = Path(work) / "k.c", Path(work) / "k.so"
+                src.write_text(text)
+                subprocess.run([CC, "-std=c99", "-O2", "-ffp-contract=off", "-shared", "-fPIC", "-o", str(so), str(src), "-lm"],
+                               check=True)
+                lib = ctypes.CDLL(str(so))
+                for fn in ["c_full", "c_mixed"] + ["c_frag"] * (name == "select"):
+                    for p in points:
+                        if fn == "c_mixed" and 1e-310 in p:
+                            continue                                # not an f32
+                        mem = np.zeros(5)
+                        mem[:2] = p
+                        getattr(lib, fn)(mem.ctypes.data_as(ctypes.POINTER(ctypes.c_double)))
+                        want = np.asarray(f(*p), dtype=float).ravel()
+                        self.assertTrue(same_bits(mem[2:2 + nout], want, nan_equal=True).all(), f"{fn} {name} {p}: {mem}, {want}")
+
+    def test_split_steps(self):
+        from pacrunner.simd import split_kernel
+        mir = kernels.parse_mir(self.app(self.SELECT))
+        split_kernel.check_steps("k", mir)
+        self.assertIn("select", [s.kind for s in split_kernel.steps("k", mir)])
+        self.assertIn("dd_true(g2) ? g1_f : g0_f", kernels.kernel_msl("k", mir))
+
+    def test_refusals(self):
+        with self.assertRaisesRegex(kernels.KernelCError, "Min"):           # no df64 form
+            kernels.kernel_msl("k", kernels.parse_mir(self.app(self.MINMAX)))
+        with self.assertRaisesRegex(kernels.MirError, "v1 to v3"):
+            kernels.parse_mir({**self.app(self.SELECT), "format_version": 4})
+
+
 class SymjitVersion(unittest.TestCase):
-    """require_symjit: symjit >= 2.30, by its native library's version"""
+    """require_symjit: symjit >= 2.31.2, by its native library's version"""
 
     def problem(self, version):
         with mock.patch("pacrunner.kernels.mir.symjit_version", return_value=version):
@@ -265,19 +331,19 @@ class SymjitVersion(unittest.TestCase):
 
     def test_versions(self):
         self.assertIn("not installed", self.problem(None))
-        for old in ("2.29.6", "2.28.3", "2.9.0", "1.3.3", "symjit 1.3.3", "nonsense"):
+        for old in ("2.31.1", "2.30.0", "2.29.6", "2.28.3", "2.9.0", "1.3.3", "symjit 1.3.3", "nonsense"):
             self.assertIn("too old", self.problem(old), old)
         if HAVE_MIR_JSON:   # the installed symjit has mir_json
-            for ok in ("2.30.0", "2.30", "2.31.0", "3.0.0"):
+            for ok in ("2.31.2", "2.32.0", "2.32", "3.0.0"):
                 self.assertIsNone(self.problem(ok), ok)
 
     def test_require_raises(self):
         with mock.patch("pacrunner.kernels.mir.symjit_version", return_value="2.28.3"):
             with self.assertRaises(kernels.MirError) as e:
                 kernels.require_symjit()
-            self.assertIn("symjit>=2.30", str(e.exception))   # the hint: the pinned release
+            self.assertIn("symjit>=2.31.2", str(e.exception))   # the hint: the pinned release
 
-    @unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.30")
+    @unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.31.2")
     def test_the_installed_symjit(self):
         self.assertEqual(kernels.require_symjit(), kernels.symjit_version())
 

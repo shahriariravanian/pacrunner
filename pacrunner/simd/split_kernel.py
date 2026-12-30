@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from ..kernels.kernel_c import _labels, _MixedWriter, _needed_steps, _Step, check_kernel, loc_c, reg_c, refuse
 from ..kernels.kernel_msl import inline_funclets
 from ..kernels.mir import (Bi, ComplexBi, End, Fused, IfElse, Load, LoadComplex, LoadConst, LoadConstMath, LoadMath, Mov,
-                           Nop, Reg, Save, SaveComplex, Uni)
+                           Nop, Reg, Save, SaveComplex, Select, Uni)
 from .mir import Mir
 
 
@@ -144,8 +144,9 @@ class Writer:
                 self.bi("Divide", yd, yt, t)
             else:
                 refuse(f"{self.name}: the complex operation {i.op}")
-        elif isinstance(i, IfElse):
-            self.step(reg_c(i.dst), [reg_c(i.true_val), reg_c(i.false_val), loc_c(i.cond, 0)], "select", ("select",))
+        elif isinstance(i, (IfElse, Select)):
+            cond = reg_c(i.cond) if isinstance(i, Select) else loc_c(i.cond, 0)
+            self.step(reg_c(i.dst), [reg_c(i.true_val), reg_c(i.false_val), cond], "select", ("select",))
         else:
             refuse(f"{self.name}: control flow or the instruction {i} (the split kernels are straight-line)")
 

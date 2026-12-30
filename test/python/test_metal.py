@@ -15,7 +15,7 @@
   (the GPU's correctly rounded f32 with flush-to-zero, no contraction). The programs: the fixtures',
   and every program of the exports in PACRUNNER_TEST_METAL_EXPORTS (paths, ":"-separated).
 
-Skipped without symjit >= 2.30 (the kernels' MIR); the shim also without a C++ compiler (CXX, default
+Skipped without symjit >= 2.31.2 (the kernels' MIR); the shim also without a C++ compiler (CXX, default
 c++).
 
     python -m unittest discover -s test/python -p test_metal.py
@@ -38,7 +38,7 @@ from goldens import ROOT, golden_sets, same_bits
 from pacrunner import codegen, kernels, uir
 cm = importlib.import_module("pacrunner.codegen.compile_metal")   # the module (codegen.compile_metal is the function)
 
-HAVE_MIR_JSON = kernels.symjit_problem() is None   # symjit >= 2.30 (its native library's version)
+HAVE_MIR_JSON = kernels.symjit_problem() is None   # symjit >= 2.31.2 (its native library's version)
 CXX = os.environ.get("CXX", "c++")
 HAVE_CXX = shutil.which(CXX.split()[0]) is not None
 CXXFLAGS = ["-std=c++17", "-O1", "-ffp-contract=off", "-fPIC", "-shared", "-Wno-attributes", "-Wno-unused-function",
@@ -86,7 +86,7 @@ def build_shim(source: Path, out: Path, includes) -> ctypes.CDLL:
     return ctypes.CDLL(str(out))
 
 
-@unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.30 (symjit.mir_json)")
+@unittest.skipUnless(HAVE_MIR_JSON, "no symjit >= 2.31.2 (symjit.mir_json)")
 class Goldens(unittest.TestCase):
     def test_folders(self):
         compared = 0
@@ -114,7 +114,7 @@ class Goldens(unittest.TestCase):
         self.assertGreater(compared, 0)
 
 
-@unittest.skipUnless(HAVE_MIR_JSON and HAVE_CXX, "no symjit >= 2.30 or no C++ compiler")
+@unittest.skipUnless(HAVE_MIR_JSON and HAVE_CXX, "no symjit >= 2.31.2 or no C++ compiler")
 class Shim(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -219,7 +219,7 @@ def gpu_exports():
 
 
 @unittest.skipUnless(HAVE_MIR_JSON and HAVE_CXX and shutil.which("make") and have_metal(),
-                     "not macOS with a Metal GPU, or no symjit >= 2.30, C++ compiler or make")
+                     "not macOS with a Metal GPU, or no symjit >= 2.31.2, C++ compiler or make")
 class Gpu(unittest.TestCase):
     def test_programs(self):
         checked = 0

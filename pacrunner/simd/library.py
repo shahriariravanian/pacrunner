@@ -23,7 +23,7 @@ selects, so the lanes of a SIMD kernel may take different ones.
 Known differences from pacops (none in any test): Julia's max/min of a NaN (jmax(NaN, 0) is 0 here),
 min(0.0, -0.0) (0.0 here, -0.0 in pacops), copysign(sqh, -0.0) at pt = 0 (+ here).
 
-    python -m pacrunner.simd.library        regenerates lib/ (needs symjit >= 2.30)
+    python -m pacrunner.simd.library        regenerates lib/ (needs symjit >= 2.31.2)
 
 The vertices, propagators and closures also come hand-compiled per instruction set, lib_hand_<isa>/
 (simd/dagfrag.py: symjit's `dag` allocator, the same trees and order of operations, lib/'s bits, the ISA's

@@ -15,13 +15,14 @@ libraries built from them.
             function refused
   Units     the device's checks
 
-Skipped without the corpus (goldens), symjit >= 2.30, cc, or (Umami, Objects) an x86-64 CPU with AVX2.
+Skipped without the corpus (goldens), symjit >= 2.31.2, cc, or (Umami, Objects) an x86-64 CPU with AVX2.
 
     python -m unittest discover -s test/python -p test_simd.py
 """
 
 import ctypes
 import json
+import platform
 import re
 import subprocess
 import shutil
@@ -94,7 +95,9 @@ class Library(unittest.TestCase):
         with self.assertRaisesRegex(library.LibraryError, "no fragment"):
             library.fragment("vertex:five_vector:set")
 
-    @unittest.skipUnless(HAVE_SYMJIT, "no symjit >= 2.30")
+    @unittest.skipUnless(HAVE_SYMJIT, "no symjit >= 2.31.2")
+    @unittest.skipUnless(platform.machine().lower() in ("x86_64", "amd64"), "lib/ is written on x86-64 (elsewhere symjit "
+                         "fuses no loads: other instructions)")
     def test_compiled_again(self):
         names = ["vertex:three_vector:add", "propagator:weyl_a", "closure:4", "wave:massive_vector:0",
                  "wave:dirac:anti:1:massive"]
@@ -107,7 +110,7 @@ class Library(unittest.TestCase):
                 self.assertEqual(library.compile_fragment(name)[0], library.fragment(name))
 
 
-@unittest.skipUnless(SETS and HAVE_SYMJIT and HAVE_CC, "no corpus, symjit >= 2.30 or cc")
+@unittest.skipUnless(SETS and HAVE_SYMJIT and HAVE_CC, "no corpus, symjit >= 2.31.2 or cc")
 class Kernels(unittest.TestCase):
     def test_kernels_are_the_c_runners_bits(self):
         import symjit
@@ -191,7 +194,7 @@ class Library_(object):
 DEVICES = _env.simd_devices()   # this machine's SIMD devices
 
 
-@unittest.skipUnless(SETS and HAVE_SYMJIT and HAVE_CC and DEVICES, "no corpus, symjit >= 2.30, cc, or a SIMD device")
+@unittest.skipUnless(SETS and HAVE_SYMJIT and HAVE_CC and DEVICES, "no corpus, symjit >= 2.31.2, cc, or a SIMD device")
 class Umami(unittest.TestCase):
     def test_simd_libraries_are_the_cpu_ones(self):
         rng = np.random.default_rng(11)
@@ -273,7 +276,7 @@ class Umami(unittest.TestCase):
             lib.close()
 
 
-@unittest.skipUnless(SETS and HAVE_SYMJIT and DEVICES, "no corpus, symjit >= 2.30, or a SIMD device")
+@unittest.skipUnless(SETS and HAVE_SYMJIT and DEVICES, "no corpus, symjit >= 2.31.2, or a SIMD device")
 class Objects(unittest.TestCase):
     def test_objects_hold_the_jit_code(self):
         import symjit
@@ -408,7 +411,7 @@ class Units(unittest.TestCase):
 
     def test_simd_needs_a_simd_device(self):
         if not (SETS and HAVE_SYMJIT):
-            self.skipTest("no corpus or symjit >= 2.30")
+            self.skipTest("no corpus or symjit >= 2.31.2")
         export, m = SETS["zgg"]
         with self.machine("riscv64"), tempfile.TemporaryDirectory() as out:
             with self.assertRaisesRegex(umami.UmamiError, "device 'simd'"):
