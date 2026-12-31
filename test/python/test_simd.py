@@ -34,8 +34,9 @@ from unittest import mock
 import numpy as np
 
 from goldens import golden_sets
+from simd_machine import machine
 
-from pacrunner import _env, codegen, kernels, uir, umami
+from pacrunner import _env, _options, codegen, kernels, uir, umami
 from pacrunner.codegen.common import ArenaIndex
 from pacrunner.codegen.compile_simd import ISAS, LANES, SimdError, simd_application
 from pacrunner.simd import elf, library
@@ -135,6 +136,30 @@ class Kernels(unittest.TestCase):
                         self.assertEqual(differing(simd, want), 0, "SIMD")
                         self.assertGreater(stats["calls"], 0)
 
+    @unittest.skipUnless(_env.simd_devices(), "no SIMD device")
+    def test_fused_kernels(self):
+        """the fused kernels (the default builds'): not the C runner's bits, but its values within rounding, at the
+        exports' reference points"""
+        import symjit
+        for name, (export, m) in sorted(SETS.items()):
+            progs, refs = uir.load_recurrence_export(export), uir.recurrence_references(export)
+            k = next((k for k in range(len(progs)) if refs[k] is not None), None)
+            if k is None:
+                continue
+            prog = uir.optimize(progs[k])
+            X = np.array([np.array(p, dtype=float).ravel() for p in refs[k][0]])
+            for device in _env.simd_devices():
+                with self.subTest(export=name, device=device):
+                    outs = []
+                    for fused in (False, True):
+                        app, _ = simd_application(prog, isa=ISAS[device], fused=fused)
+                        n = LANES[ISAS[device]]
+                        outs.append(machine(app, ISAS[device]).run(np.resize(X, (8 * n, X.shape[1])), prog.output_count(),
+                                                                   n, np.float64))
+                    self.assertGreater(differing(*outs), 0)
+                    me = [o.sum(axis=1) for o in outs]
+                    self.assertLess(float(np.max(np.abs(me[1] / me[0] - 1))), 1e-11)
+
 
 # ---- the UMAMI libraries through ctypes ----------------------------------------------------------------------
 
@@ -231,6 +256,31 @@ class Umami(unittest.TestCase):
                                 self.assertTrue(np.array_equal(g[1], w[1]))
                                 self.assertTrue(np.array_equal(g[2], w[2]))
 
+    def test_default_builds_are_fused(self):
+        """a build without --no-fused: the fused kernels, the reference build's values within rounding; with it, its bits"""
+        export, m = SETS["zgg"]
+        rng = np.random.default_rng(12)
+        with tempfile.TemporaryDirectory() as out:
+            cpu = json.loads(Path(umami.umami_libraries(export, m["metadata"], Path(out) / "cpu", device="cpu", quiet=True)).read_text())
+            n, entry = int(cpu["particle_count"]), cpu["libraries"][0]
+            p3 = rng.uniform(-300, 300, (150, n, 3))
+            p, random = np.concatenate([np.linalg.norm(p3, axis=2)[:, :, None], p3], axis=2), rng.uniform(0, 1, 150)
+            lib = Library_(Path(out) / "cpu" / entry["path"])
+            want = lib.call(p, random=random)[0]
+            lib.close()
+            for profile in ("simd", "cpu-jit"):
+                for fused in (None, False):
+                    with self.subTest(profile=profile, fused=fused):
+                        o = _options.resolve(profile, fused=fused)
+                        d = Path(out) / o.name
+                        table = json.loads(Path(umami.build_libraries(export, m["metadata"], d, o, quiet=True)).read_text())
+                        lib = Library_(d / table["libraries"][0]["path"])
+                        got = lib.call(p, random=random)[0]
+                        lib.close()
+                        self.assertEqual(o.name.endswith("-unfused"), fused is False)
+                        self.assertEqual(np.array_equal(got.view(np.uint64), want.view(np.uint64)), fused is False)
+                        ok = want != 0
+                        self.assertLess(float(np.max(np.abs(got[ok] / want[ok] - 1))), 1e-9)
 
     def test_a_thread_with_too_small_a_stack_is_refused(self):
         """the kernel's frame lives on the calling thread's stack: too little left is UMAMI_ERROR, not a crash"""

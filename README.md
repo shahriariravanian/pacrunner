@@ -207,8 +207,10 @@ The `vm-*` and `simd*` profiles also exist with `-mixed`. Every build is a UMAMI
 `cuda-provider` identify as CPU providers: MadSpace runs on the CPU and calls them with host memory. A SIMD build
 (`vm-*`, `simd*`, `cpu-jit`) is made on a machine whose CPU has its instruction set, and refuses to load on one without.
 
-In f64, with `fused=False`, the straight-line C, the symjit builds and the VMs give the same bits on x86-64 (the assembly
-VMs and the symjit builds have no fused multiply-adds there, so also by default); with fused multiply-adds, and on aarch64, the VMs
+In f64, with `fused=False` (`--no-fused`), the straight-line C, the symjit builds and the VMs give the same bits on x86-64:
+use it for tests and to verify a build. By default the C and the symjit builds (`simd*`, `cpu-jit`, also mixed) have fused
+multiply-adds, in the symjit builds everywhere but in the external wavefunctions; they are faster, and differ from the
+reference within rounding. The assembly VMs have none on x86-64 (the same bits by default); on aarch64 the VMs
 and the C differ within rounding. In mixed precision a SIMD build runs each program as two kernels, one in f64 (the
 propagators' denominators, the sources and what else needs it) and one in f32 at twice the events.
 
@@ -460,7 +462,8 @@ MadSpace's threads.
 
 **The CPU modes on four processes**: stock, `cpu` and `simd`, wall clock (s, the fastest of 3 runs) and the
 matrix element per point (µs, as above), 100k events, 24 threads; pacrunner 8dd5aeb, MadGraph7 2079d93.
-`simd`'s events are those of `cpu`, bit for bit, in every row.
+`simd`'s events are those of `cpu`, bit for bit, in every row (measured before the symjit builds had fused
+multiply-adds: now with `--no-fused`).
 
 Ryzen 9 9900X (Zen 5):
 

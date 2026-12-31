@@ -104,17 +104,18 @@ class Programs(unittest.TestCase):
             for k in sorted({cand[int(i)] for i in np.linspace(0, len(cand) - 1, PER.get(name, 2))}):
                 pts = np.array([np.array(p, dtype=float).ravel() for p in refs[k][0]])
                 ref = np.array(refs[k][1]).sum(axis=1)
-                for variant in ("exported", "permuted"):
+                for variant in ("exported", "permuted", "fused"):
                     l = ls[k]
                     if variant == "permuted":
                         perm = list(range(l.legs))
                         perm[0], perm[-1] = perm[-1], perm[0]
                         l = umami.permuted(l, perm)
                     with self.subTest(export=name, program=k, variant=variant), tempfile.TemporaryDirectory():
-                        app_a, app_b, _, items = CS.split_applications(l)
+                        isa = ISAS[DEVICES[0]] if variant == "fused" else None
+                        app_a, app_b, _, items = CS.split_applications(l, isa, fused=variant == "fused")
                         n = l.output_count()
                         f64, _ = simd_application(l)
-                        for device in DEVICES:
+                        for device in DEVICES[:1] if variant == "fused" else DEVICES:
                             isa = ISAS[device]
                             lanes = LANES[isa]
                             X = np.resize(pts, (8 * lanes, pts.shape[1]))
@@ -122,7 +123,7 @@ class Programs(unittest.TestCase):
                             T32 = T.astype(np.float32).astype(np.float64)
                             got = machine(app_b, isa, f32=True).run(T32, n, 2 * lanes, np.float32)
                             me = got.sum(axis=1)
-                            if variant == "exported":
+                            if variant != "permuted":
                                 err = np.abs(me / np.resize(ref, len(me)) - 1)
                             else:          # no references for the permutation: the f64 kernel's
                                 w = machine(f64, isa).run(X, n, lanes, np.float64).sum(axis=1)

@@ -3,7 +3,7 @@ from the library of pacops operations (pacrunner/simd/: symjit fragments, pacops
 symjit application (symjit's "symjit-application" JSON), compiled by symjit's JIT into its SIMD kernels,
 AVX2 (4 points a call) and AVX-512 (8, where the building CPU has it), whose machine code simd/elf.py wraps
 in object files (no relocations: the kernels call no function). The values are the straight-line C
-runner's (codegen/compile.py) bit for bit.
+runner's (codegen/compile.py) bit for bit, unless `fused`.
 
 The kernel: its states are the caller's momenta (E, px, py, pz per leg: Mem 0 .. 4 × legs), its outputs
 the helicity outputs (Mem 4 × legs ..). runner.c's arena (forms, amplitudes, planes: ArenaIndex) is in
@@ -212,9 +212,10 @@ class Assembler:
     """one program's kernel (see the module): rows() walks the program as compile.py's compile_op,
     finish() lays out the calls and the bodies, application() is the JSON"""
 
-    def __init__(self, prog: Lowered, call=called, isa: Optional[str] = None):
+    def __init__(self, prog: Lowered, call=called, isa: Optional[str] = None, fused: bool = False):
         validate(prog)
-        self.isa = isa          # the fragments: lib_hand_<isa>/'s (library.fragment), lib/'s for None
+        self.isa = isa          # the fragments: lib_hand_<isa>/'s (library.fragment), lib/'s for None;
+        self.fused = fused      # fused: lib_fused_<isa>/'s
         self.prog, self.b = prog, ArenaIndex.of(prog)
         self.code, self.consts, self.cidx = [], [], {}
         self.frags = {}
@@ -275,7 +276,7 @@ class Assembler:
                 k = next(s.kernel for s in self.prog.stubs if s.kernel.sha256 == name[len("kernel:"):])
                 self.frags[name] = kernel_fragment(k)
             else:
-                self.frags[name] = library.fragment(name, self.isa)
+                self.frags[name] = library.fragment(name, self.isa, self.fused)
         return self.frags[name]
 
     def row_factor(self, x) -> complex:
@@ -846,10 +847,10 @@ def rmul32(a: complex, b: complex) -> complex:
     return complex(re, im)
 
 
-def simd_application(prog: Lowered, call=called, isa: Optional[str] = None) -> tuple[dict, dict]:
+def simd_application(prog: Lowered, call=called, isa: Optional[str] = None, fused: bool = False) -> tuple[dict, dict]:
     """the program's kernel as a symjit-application (JSON as a dict), and its sizes; for `isa`: its
-    hand-compiled fragments (lib_hand_<isa>/), lib/'s for None"""
-    a = Assembler(prog, call, isa)
+    hand-compiled fragments (lib_hand_<isa>/; fused: lib_fused_<isa>/), lib/'s for None"""
+    a = Assembler(prog, call, isa, fused)
     app = a.assemble()
     return app, a.stats()
 
@@ -976,18 +977,19 @@ def jit_listings(app: dict, isa: str, folder, whats: Sequence[str]) -> Optional[
 
 
 def compile_simd(path, prog: Lowered, isa: Optional[str] = None, precision: str = "f64", scalar: bool = False,
-                 symbol_prefix: str = ""):
+                 symbol_prefix: str = "", fused: bool = False):
     """the folder of `prog` (see the module) for the instruction set `isa` ("avx2", "avx512", "neon";
     default host_isa()); returns `path`. The kernel: kernel.o (x86-64) or kernel.S + kernel.bin (aarch64),
     pac_kernel, kernel.h. precision "split": the split kernels (compile_simd_split). scalar: device cpu-jit's
     folder: the same application (isa's fragments, default _env.cpu_jit_isa()), but symjit's scalar kernel of it
     (dump "scalar"), one event a call: the cpu runner's bits, from symjit's code instead of the C compiler's.
     symbol_prefix: the objects' symbols are <prefix>pac_kernel (and so on; the headers keep pac_kernel: a single
-    library renames the name in its program's code, umami_program_single.c)"""
+    library renames the name in its program's code, umami_program_single.c). fused: the vertices, propagators and
+    closures with fused multiply-adds (lib_fused_<isa>/): faster, not the C runner's bits (the UMAMI builds' default)"""
     if precision in ("split", "mixed"):
         if scalar:
             raise SimdError("device cpu-jit is f64 only")
-        return compile_simd_split(path, prog, isa, symbol_prefix)
+        return compile_simd_split(path, prog, isa, symbol_prefix, fused)
     if precision != "f64":
         raise SimdError(f"precision {precision!r}: f64 or split")
     from .. import _env
@@ -995,7 +997,7 @@ def compile_simd(path, prog: Lowered, isa: Optional[str] = None, precision: str 
     isa = _isa(isa or (_env.cpu_jit_isa() if scalar else None))
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
-    app, _ = simd_application(prog, isa=isa)
+    app, _ = simd_application(prog, isa=isa, fused=fused)
     if isa in PLAIN_CALLS:
         app = plain_calls(app)
     elf.no_relocations(app["mir"]["code"])
@@ -1011,7 +1013,7 @@ def compile_simd(path, prog: Lowered, isa: Optional[str] = None, precision: str 
     return path
 
 
-def compile_simd_split(path, prog: Lowered, isa: Optional[str] = None, symbol_prefix: str = ""):
+def compile_simd_split(path, prog: Lowered, isa: Optional[str] = None, symbol_prefix: str = "", fused: bool = False):
     """compile_simd(precision = "split"): the split kernels (codegen/compile_split.py) for `isa`: kernel A
     in f64 (kernelA, pac_kernel_a: the momenta to the transfers, its f64 lanes) and kernel B in f32
     (kernelB, pac_kernel_b: the transfers to the outputs, twice the lanes: symjit's f32 twin of its f64
@@ -1021,7 +1023,7 @@ def compile_simd_split(path, prog: Lowered, isa: Optional[str] = None, symbol_pr
     isa = _isa(isa)
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
-    app_a, app_b, _, items = split_applications(prog, isa)
+    app_a, app_b, _, items = split_applications(prog, isa, fused)
     if isa in PLAIN_CALLS:
         app_a, app_b = plain_calls(app_a), plain_calls(app_b)
     for app in (app_a, app_b):

@@ -120,9 +120,41 @@ class Mir:
         self.ops.append(_Op("save", None, (v,), loc=len(self.inputs) + k))
 
     # ---- allocation and MIR ----
-    def fragment(self) -> dict:
+    def _fuse(self) -> None:
+        """each sum or difference of a product (or its negation) that nothing else reads, as one fused operation, as
+        symjit's `dag` does with fastmath; the products are dropped as dead values"""
+        made = {o.dst: o for o in self.ops if o.dst is not None}
+        reads: dict[Val, int] = {}
+        for o in self.ops:
+            for a in o.args:
+                reads[a] = reads.get(a, 0) + 1
+
+        def product(v):
+            """(a, b, negated) of a product a b"""
+            o, neg = made[v], False
+            if o.op == "Neg" and reads[v] == 1:
+                v, neg = o.args[0], True
+                o = made[v]
+            return (*o.args, neg) if o.op == "Times" and reads[v] == 1 else None
+
+        for o in self.ops:
+            if o.kind != "bi" or o.op not in ("Plus", "Minus"):
+                continue
+            minus = o.op == "Minus"
+            for k in (1, 0):
+                p = product(o.args[k])
+                if p:
+                    (a, b, neg), c = p, o.args[1 - k]
+                    o.op = ("Neg" if neg != (minus and k == 1) else "") + ("MulSub" if minus and k == 0 else "MulAdd")
+                    o.kind, o.args = "fused", (a, b, c)
+                    break
+
+    def fragment(self, fused: bool = False) -> dict:
+        """the library fragment; fused: with fused multiply-adds for its products and sums (_fuse)"""
         if self.saved != set(range(self.n_out)):
             raise ValueError(f"{self.name}: outputs {sorted(set(range(self.n_out)) - self.saved)} not written")
+        if fused:
+            self._fuse()
         # dead values dropped: an op is kept when it stores an output or a kept op reads its value
         live, kept = set(), []
         for o in reversed(self.ops):

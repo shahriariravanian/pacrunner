@@ -396,7 +396,8 @@ def build_umami_metal(dir, lib: UmamiLibrary, l: Lowered, provider: dict, export
 
 def _simd_kernel(o: BuildOptions) -> dict:
     """compile_simd's arguments for a build: its instruction set's kernel, or symjit's scalar one"""
-    return {"isa": o.simd or None, "scalar": not o.simd, "precision": "split" if o.precision == "mixed" else "f64"}
+    return {"isa": o.simd or None, "scalar": not o.simd, "precision": "split" if o.precision == "mixed" else "f64",
+            "fused": o.fused}
 
 
 def build_umami_simd(dir, lib: UmamiLibrary, l: Lowered, provider: dict, exported_count: int, parameters, *,
